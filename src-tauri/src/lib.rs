@@ -126,6 +126,9 @@ fn open_selected(
     folder: bool,
 ) -> Result<(), String> {
     let path = engine.selected_path(request, id)?;
+    open_path(&path, folder)
+}
+fn open_path(path: &Path, folder: bool) -> Result<(), String> {
     let extension = path
         .extension()
         .and_then(|v| v.to_str())
@@ -135,7 +138,7 @@ fn open_selected(
         // Script and code extensions must open as text, never run through their associations.
         let windows = std::env::var_os("WINDIR").ok_or("找不到 Windows 文本查看器")?;
         std::process::Command::new(PathBuf::from(windows).join("System32/notepad.exe"))
-            .arg(&path)
+            .arg(path)
             .spawn()
             .map_err(|_| "无法打开文本查看器")?;
         return Ok(());
@@ -143,7 +146,7 @@ fn open_selected(
     let target = if folder {
         path.parent().ok_or("文件没有父目录")?
     } else {
-        &path
+        path
     };
     let verb = filesystem::wide(Path::new("open"));
     let result = unsafe {
@@ -160,6 +163,18 @@ fn open_selected(
         return Err("无法打开文件，请检查文件是否存在及默认打开程序".into());
     }
     Ok(())
+}
+#[tauri::command]
+fn open_favorite(engine: tauri::State<'_, Arc<Engine>>, path: String) -> Result<(), String> {
+    let path = PathBuf::from(path);
+    engine.scope.validate_file(&path)?;
+    if !std::fs::metadata(&path)
+        .map_err(|_| "收藏文件不可访问")?
+        .is_file()
+    {
+        return Err("收藏目标不是文件".into());
+    }
+    open_path(&path, false)
 }
 
 fn demo() -> Result<(filesystem::Scope, PathBuf), String> {
@@ -252,7 +267,8 @@ pub fn run() {
             set_index_types,
             set_ignored_folders,
             recycle_selected,
-            open_selected
+            open_selected,
+            open_favorite
         ])
         .build(tauri::generate_context!());
     let app = match app {

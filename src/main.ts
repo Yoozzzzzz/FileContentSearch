@@ -10,6 +10,7 @@ type Snippet = { location: number; kind: "line" | "paragraph" | "page"; parts: P
 type Preview = { request: number; id: number; snippets: Snippet[] };
 type Status = { ignored_folders: string[]; default_extensions: string[]; extensions: string[]; available_extensions: string[]; phase: string; ready: boolean; complete: boolean; indexed: number; checked: number; failed: number; last_updated: number; version: number; roots: string[]; exclusions: string[]; failures: { path: string; reason: string }[]; message: string };
 type Statistics = { total: number; source_bytes: number; text: number; docx: number; pdf: number };
+type Favorite = { path: string; name: string };
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = el<HTMLInputElement>("query");
 const searchInput = el("search-input");
@@ -47,8 +48,42 @@ let ready = false;
 let timings = { engineMs: 0, readMs: 0, verifyMs: 0, searchRoundTripMs: 0, summaryRoundTripMs: 0 };
 const summaries = new Map<number, Snippet[]>();
 const failedSummaries = new Set<number>();
+const RECENT_KEY = "file-content-search.recent-searches";
+const FAVORITES_KEY = "file-content-search.favorites";
+const savedRecent = readSaved<unknown>(RECENT_KEY, []);
+const savedFavorites = readSaved<unknown>(FAVORITES_KEY, []);
+let recentSearches = (Array.isArray(savedRecent) ? savedRecent : []).filter(value => typeof value === "string" && value.trim()).slice(0, 20) as string[];
+let favorites = (Array.isArray(savedFavorites) ? savedFavorites : []).filter(value => value && typeof value.path === "string" && typeof value.name === "string").slice(0, 256) as Favorite[];
+let recentTimer = 0;
 const notify = (text: unknown) => { el("notice").textContent = String(text); };
 const button = (id: string) => el<HTMLButtonElement>(id);
+function readSaved<T>(key: string, fallback: T): T {
+  try { const value = JSON.parse(localStorage.getItem(key) ?? "null"); return value ?? fallback; } catch { return fallback; }
+}
+function saveSaved(key: string, value: unknown) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch { notify("无法保存本机界面记录"); }
+}
+function favoriteKey(path: string) { return path.toLowerCase(); }
+function syncSavedCounts() {
+  el("recent-count").textContent = String(recentSearches.length);
+  el("favorite-count").textContent = String(favorites.length);
+}
+function rememberRecent(value: string) {
+  const query = value.trim(); if (!query) return;
+  recentSearches = [query, ...recentSearches.filter(item => item !== query)].slice(0, 20);
+  saveSaved(RECENT_KEY, recentSearches); syncSavedCounts();
+}
+function scheduleRecent(value: string) {
+  window.clearTimeout(recentTimer);
+  recentTimer = window.setTimeout(() => { if (query.value === value) rememberRecent(value); }, 600);
+}
+function isFavorite(path: string) { return favorites.some(item => favoriteKey(item.path) === favoriteKey(path)); }
+function syncFavoriteButton() {
+  const hit = selected >= 0 ? hits[selected] : undefined;
+  const favorite = button("favorite");
+  favorite.disabled = !hit;
+  favorite.textContent = hit && isFavorite(hit.path) ? "取消收藏" : "收藏文件";
+}
 function setSearchBusy(busy: boolean) {
   searchInput.classList.toggle("is-searching", busy);
   queryIcon.classList.toggle("is-loading", busy);
@@ -154,6 +189,7 @@ function render() {
   const active = rows.findIndex(row => row.key === activeKey);
   if (active >= 0) scroller.setAttribute("aria-activedescendant", "tree-row-" + active);
   else scroller.removeAttribute("aria-activedescendant");
+  syncFavoriteButton();
   el("count").textContent = hits.length ? hits.length.toLocaleString() + (complete ? " 个文件" : "+ 个文件") : complete ? "0 个文件" : "正在查找";
   button("more").hidden = complete;
   button("more").disabled = paging;
@@ -242,6 +278,7 @@ async function dispatchSearch() {
     if (task.request !== request) return;
     timings.engineMs = data.engine_ms; timings.readMs = data.read_ms; timings.verifyMs = data.verify_ms; timings.searchRoundTripMs = performance.now() - before;
     hits = data.hits; complete = data.complete; paging = false; updateVirtual(); revealFirstHit();
+    if (task.query.trim()) scheduleRecent(task.query);
     if (!query.value) message.textContent = "输入连续原文，查找包含它的文件。";
   } catch (error) {
     if (task.request === request) { complete = true; paging = false; notify(error); message.textContent = String(error); }
@@ -440,6 +477,10 @@ button("ignored-close").addEventListener("click", () => { ignoredDraft = null; i
 ignoredDialog.addEventListener("cancel", () => { ignoredDraft = null; });
 button("ignored-save").addEventListener("click", async () => {
   if (savingFolders || savingTypes || submittingRefresh) return;
+  if (/[;；]/.test(ignoredNames.value)) {
+    el("ignored-notice").textContent = "请按 Enter 换行，每行一个名称；英文分号和中文分号都不是分隔符。";
+    return;
+  }
   const names = ignoredNames.value.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
   if (names.length > 256 || names.some(name => name.length > 255 || name.endsWith(".") || /[<>:"/\\|?*\x00-\x1f\x7f]/.test(name))) {
     el("ignored-notice").textContent = "最多 256 项，每项最多 255 个字符；请输入名称，不含路径、通配符、控制字符或末尾句点。";
@@ -457,6 +498,55 @@ button("ignored-save").addEventListener("click", async () => {
   } catch (error) { notify("应用忽略文件夹失败：" + String(error)); }
   finally { savingFolders = false; taskButtons(); }
 });
+function renderRecentList() {
+  const list = el("recent-list"); list.replaceChildren();
+  if (!recentSearches.length) { list.append(Object.assign(document.createElement("p"), { className: "saved-empty", textContent: "还没有搜索记录。" })); return; }
+  recentSearches.forEach(value => {
+    const row = document.createElement("div"); row.className = "saved-item";
+    const open = document.createElement("button"); open.type = "button"; open.textContent = value; open.title = "重新搜索：" + value;
+    open.addEventListener("click", () => {
+      if (!ready) { notify("索引准备完成后才能搜索"); return; }
+      query.value = value; recentDialog.close(); query.focus(); beginSearch();
+    });
+    row.append(open); list.append(row);
+  });
+}
+function renderFavoritesList() {
+  const list = el("favorites-list"); list.replaceChildren();
+  if (!favorites.length) { list.append(Object.assign(document.createElement("p"), { className: "saved-empty", textContent: "还没有收藏文件。请在文件预览区点击“收藏文件”。" })); return; }
+  favorites.forEach(item => {
+    const row = document.createElement("div"); row.className = "saved-item";
+    const open = document.createElement("button"); open.type = "button"; open.title = item.path;
+    const name = document.createElement("strong"); name.textContent = item.name;
+    const path = document.createElement("small"); path.textContent = item.path;
+    open.append(name, path);
+    open.addEventListener("click", async () => {
+      try { await invoke("open_favorite", { path: item.path }); notify("已打开收藏文件"); }
+      catch (error) { notify(error); }
+    });
+    const remove = document.createElement("button"); remove.type = "button"; remove.className = "remove-saved"; remove.textContent = "取消收藏";
+    remove.addEventListener("click", () => {
+      favorites = favorites.filter(value => favoriteKey(value.path) !== favoriteKey(item.path));
+      saveSaved(FAVORITES_KEY, favorites); syncSavedCounts(); renderFavoritesList(); syncFavoriteButton();
+    });
+    row.append(open, remove); list.append(row);
+  });
+}
+const recentDialog = el<HTMLDialogElement>("recent-dialog");
+button("recent-searches").addEventListener("click", () => { renderRecentList(); recentDialog.showModal(); });
+button("recent-close").addEventListener("click", () => recentDialog.close());
+button("recent-clear").addEventListener("click", () => { recentSearches = []; saveSaved(RECENT_KEY, recentSearches); syncSavedCounts(); renderRecentList(); });
+const favoritesDialog = el<HTMLDialogElement>("favorites-dialog");
+button("favorites").addEventListener("click", () => { renderFavoritesList(); favoritesDialog.showModal(); });
+button("favorites-close").addEventListener("click", () => favoritesDialog.close());
+button("favorite").addEventListener("click", () => {
+  const hit = selected >= 0 ? hits[selected] : undefined; if (!hit) return;
+  if (isFavorite(hit.path)) favorites = favorites.filter(item => favoriteKey(item.path) !== favoriteKey(hit.path));
+  else favorites = [{ path: hit.path, name: hit.name }, ...favorites].slice(0, 256);
+  saveSaved(FAVORITES_KEY, favorites); syncSavedCounts(); syncFavoriteButton();
+  notify(isFavorite(hit.path) ? "文件已收藏" : "已取消收藏");
+});
+syncSavedCounts();
 const recycleDialog = el<HTMLDialogElement>("recycle-dialog");
 let pendingDelete: { request: number; id: number } | null = null;
 let deleting = false;

@@ -46,6 +46,7 @@ button:disabled { opacity: .48; cursor: default; }
 .nav-item.is-active { background: var(--purple); color: #fff; box-shadow: 4px 4px 0 rgba(43, 25, 61, .15); }
 .nav-item.is-muted { color: #a99a98; cursor: default; }
 .nav-item small { margin-left: auto; color: #b9a9a5; font-size: 10px; }
+.nav-item small:not(:empty) { min-width: 18px; padding: 2px 5px; border-radius: 99px; background: #f0dfc4; text-align: center; }
 .nav-icon { width: 18px; color: currentColor; font-size: 17px; text-align: center; }
 .sidebar-status { margin-top: auto; padding: 12px; border: 1px solid #dec9a9; border-radius: 13px; background: #ffeabd; }
 .status-heading { display: flex; justify-content: space-between; align-items: center; margin: 0 1px 8px; color: var(--purple); font-size: 11px; font-weight: 700; }
@@ -165,8 +166,17 @@ dialog p { margin: 0 0 10px; font-size: 13px; line-height: 1.7; overflow-wrap: a
 #types-notice, #recycle-notice, #ignored-notice { min-height: 22px; color: #93602e; }
 #recycle-path { padding: 11px 12px; border: 1px solid #e5d1b5; border-radius: 8px; background: #fff2d2; color: #685052; }
 #ignored-dialog label { display: block; margin-bottom: 8px; color: var(--purple); font-size: 13px; font-weight: 750; }
+#ignored-dialog strong { color: var(--purple); }
+.input-example { margin: -2px 0 12px; padding: 9px 11px; border: 1px solid #e1cbae; border-radius: 8px; background: #fff2d2; color: #685052; font: 13px/1.6 "Cascadia Mono", Consolas, monospace; white-space: pre-wrap; }
 #ignored-names { width: 100%; min-height: 112px; max-height: 24vh; resize: vertical; padding: 10px 11px; border: 1px solid #d6c1a5; border-radius: 8px; outline: 0; background: #fffdf8; color: inherit; font: 14px/1.6 "Segoe UI", "Microsoft YaHei", sans-serif; }
 #ignored-names:focus-visible { border-color: var(--purple); box-shadow: inset 0 0 0 1px var(--purple); }
+.saved-list { display: grid; gap: 7px; max-height: 50vh; overflow: auto; }
+.saved-empty { padding: 22px 14px; border: 1px dashed #d6c1a5; border-radius: 9px; color: var(--muted); text-align: center; }
+.saved-item { min-width: 0; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border: 1px solid #e1cbae; border-radius: 9px; background: #fffdf8; }
+.saved-item > button:first-child { min-width: 0; flex: 1; overflow: hidden; padding: 5px 0; border: 0; background: transparent; box-shadow: none; color: var(--purple); text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.saved-item > button:first-child:hover:not(:disabled) { background: transparent; box-shadow: none; transform: none; }
+.saved-item small { display: block; overflow: hidden; margin-top: 2px; color: var(--muted); text-overflow: ellipsis; white-space: nowrap; }
+.saved-item .remove-saved { min-height: 28px; padding: 4px 8px; color: var(--danger); }
 
 ::selection { background: #ffd875; color: var(--purple); }
 ::-webkit-scrollbar { width: 10px; height: 10px; }
@@ -196,7 +206,7 @@ dialog p { margin: 0 0 10px; font-size: 13px; line-height: 1.7; overflow-wrap: a
   .app-shell { min-height: 680px; grid-template-columns: 1fr; grid-template-rows: auto 1fr; overflow: auto; }
   .sidebar { min-height: auto; padding: 14px 16px; border-right: 0; border-bottom: 1px solid #ead9c0; }
   .sidebar-nav { flex-direction: row; flex-wrap: wrap; gap: 4px; margin-top: 16px; }
-  .nav-label, .nav-item.is-muted, .sidebar-status { display: none; }
+  .nav-label, .sidebar-status { display: none; }
   .nav-item { width: auto; }
   .main-column { min-height: 620px; padding: 14px 16px 10px; }
   .workspace { grid-template-columns: 1fr; grid-template-rows: minmax(230px, 42%) 1fr; }
