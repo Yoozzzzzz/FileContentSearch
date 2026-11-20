@@ -12,6 +12,7 @@ Windows 本机文档内容检索工具。记得正文中的一句话，就能找
 - **文档与纯文本**：提取 DOCX 正文及表格、文字版 PDF、Markdown、TXT 和支持的代码文本。
 - **目录树结果**：按完整磁盘与目录层级展示，支持折叠、类型筛选、键盘导航和虚拟滚动。
 - **自动更新**：启动时复核遗漏，运行期间监听文件变化；支持手动刷新、取消和重建，退出后不驻留。
+- **自定义忽略文件夹**：按名称排除任意层级的目录及其子目录，支持 `.venv`、`__pycache__` 等隐藏或普通目录；配置重启后保留。
 - **文件操作**：打开文件、打开所在目录、复制路径，以及确认后移入 Windows 回收站。
 - **本机处理**：无需账号、模型 API 或云端检索服务，不上传文档正文，不启用遥测。
 
@@ -39,6 +40,8 @@ Windows 本机文档内容检索工具。记得正文中的一句话，就能找
 
 已保存的类型选择优先于默认值，重启后保留。取消某种类型会清理其索引记录，原文件保留。D 盘不可用或空间不足时暂停，不自动迁移到 C 盘。同一份生产索引只支持一个运行实例。
 
+点击「忽略文件夹」，每行填写一个完整名称（例如 `.venv`），再点击「应用并更新索引」。名称不区分英文大小写，自动去重并去除首尾空白；保留前导点，不接受路径或通配符。最多 256 项，每项最多 255 个 UTF-16 单元。应用后后台清理旧索引并复核，主页面仍可搜索；原文件不变。删除某行或清空列表后应用，即可恢复相应目录的索引。内置排除规则始终保留。
+
 ## 支持的文件
 
 | 格式 | 提取内容 | 默认索引 |
@@ -59,6 +62,7 @@ Windows 本机文档内容检索工具。记得正文中的一句话，就能找
 | 操作 | 行为 |
 | --- | --- |
 | 索引类型 | 决定哪些扩展名进入索引，至少选择一种；「恢复默认」选择四种默认类型 |
+| 忽略文件夹 | 按完整目录名匹配所有层级，包含子目录；`.venv` 不匹配 `.venv-backup`，也不会按普通文件名排除 |
 | 结果文件类型 | 仅筛选当前搜索，不改变索引设置 |
 | 目录折叠 / 展开 | 目录数字是当前已加载的命中文件数；带 `+` 表示搜索尚未完成 |
 | ↑ / ↓、← / → | 选择节点、折叠 / 展开目录或在父子节点间导航 |
@@ -72,7 +76,7 @@ Windows 本机文档内容检索工具。记得正文中的一句话，就能找
 
 | 数据 | 位置 |
 | --- | --- |
-| 索引、重建暂存及类型选择 `types.json` | `D:\FileContentSearchData\` |
+| 索引、重建暂存、类型选择 `types.json` 及忽略规则 `ignored-folders.json` | `D:\FileContentSearchData\` |
 | WebView2 配置与缓存 | `%LOCALAPPDATA%\FileContentSearch\WebView2\` |
 | 演示样本与测试索引 | 系统临时目录中的 `FileContentSearch-demo-*` |
 
@@ -101,9 +105,10 @@ npm.cmd run tauri -- dev
 构建可运行的 Release EXE：
 
 ```powershell
-. ./scripts/dev-env.ps1
-npm.cmd run tauri -- build --no-bundle -- --locked
+npm.cmd run package
 ```
+
+`package` 会自动加载项目内的 Rust 工具链并生成 Windows Release EXE，不需要手动运行或双击 `dev-env.ps1`。如需单独构建前端资源，仍使用 `npm.cmd run build`。
 
 产物为 `src-tauri\target\release\file-content-search.exe`。当前 `bundle.active` 为 `false`，不会生成 MSI 或安装向导；上传版本号、ZIP 与校验文件的步骤见[GitHub Release 发布指南](docs/releasing.md)。
 
@@ -120,7 +125,7 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --locked --all-targets -- -D w
 cargo test --manifest-path src-tauri/Cargo.toml --locked
 ```
 
-自动化测试只使用临时数据和合成样本，不启动全盘索引。32 项常规 Rust 测试以及前端构建、目录树断言、格式与 Clippy 检查已通过。
+自动化测试只使用临时数据和合成样本，不启动全盘索引。35 项常规 Rust 测试以及前端构建、目录树断言、格式与 Clippy 检查已通过。自定义忽略规则的 Release 界面验证入口及样本要求见[验证记录](docs/verification.md#自定义忽略文件夹验证2026-11-19)。
 
 需要手动体验合成文档时，先构建 Release，再运行：
 

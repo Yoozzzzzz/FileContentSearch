@@ -24,10 +24,9 @@ git rev-parse HEAD
 运行 [README 中的验证命令](../README.md#验证)，全部成功后构建。先正常关闭占用旧 EXE 的应用窗口，再执行：
 
 ```powershell
-. ./scripts/dev-env.ps1
 npm.cmd ci
 if ($LASTEXITCODE -ne 0) { throw '前端依赖安装失败' }
-npm.cmd run tauri -- build --no-bundle -- --locked
+npm.cmd run package
 if ($LASTEXITCODE -ne 0) { throw 'Release 构建失败，停止发布' }
 ```
 

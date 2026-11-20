@@ -30,6 +30,7 @@ pub struct Failure {
 #[derive(Clone, Serialize)]
 pub struct Status {
     pub extensions: Vec<String>,
+    pub ignored_folders: Vec<String>,
     pub available_extensions: Vec<String>,
     pub default_extensions: Vec<String>,
     pub phase: String,
@@ -47,6 +48,7 @@ pub struct Status {
 }
 struct SearchState {
     extensions: Vec<String>,
+    ignored_folders: Vec<String>,
     reader: Option<IndexReader>,
     session: Option<Session>,
 }
@@ -69,6 +71,7 @@ pub struct Engine {
 enum Command {
     Refresh(bool),
     Types(Vec<String>, SyncSender<Result<()>>),
+    IgnoredFolders(Vec<String>, SyncSender<Result<()>>),
     Recycle(FileMeta, SyncSender<Result<()>>),
 }
 impl Engine {
@@ -76,6 +79,7 @@ impl Engine {
         let shared = Arc::new(Shared {
             status: Mutex::new(Status {
                 extensions: scope.extensions.clone(),
+                ignored_folders: scope.ignored_folders.clone(),
                 available_extensions: extract::EXTENSIONS.iter().map(|s| (*s).into()).collect(),
                 default_extensions: extract::DEFAULT_EXTENSIONS
                     .iter()
@@ -108,6 +112,7 @@ impl Engine {
             }),
             search: Mutex::new(SearchState {
                 extensions: scope.extensions.clone(),
+                ignored_folders: scope.ignored_folders.clone(),
                 reader: None,
                 session: None,
             }),
@@ -172,6 +177,10 @@ impl Engine {
     pub fn set_extensions(&self, extensions: Vec<String>) -> Result<()> {
         extract::validate_extensions(&extensions)?;
         self.maintenance(|reply| Command::Types(extensions, reply))
+    }
+    pub fn set_ignored_folders(&self, names: Vec<String>) -> Result<()> {
+        let names = filesystem::normalize_ignored_folders(&names)?;
+        self.maintenance(|reply| Command::IgnoredFolders(names, reply))
     }
     fn maintenance(&self, command: impl FnOnce(SyncSender<Result<()>>) -> Command) -> Result<()> {
         let _operation = self
@@ -238,7 +247,13 @@ impl Engine {
             .filter(|ext| extensions.as_ref().is_none_or(|types| types.contains(ext)))
             .cloned()
             .collect();
-        let mut session = Session::filtered(reader, request, query, Some(types))?;
+        let mut session = Session::filtered(
+            reader,
+            request,
+            query,
+            Some(types),
+            state.ignored_folders.clone(),
+        )?;
         let page = session.page(0, 50)?;
         if self.shared.latest.load(Ordering::Acquire) != request {
             return Err("查询已过期".into());
@@ -393,7 +408,8 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
         let mut paths = Vec::new();
         let mut force = false;
         let mut rebuild = false;
-        let mut type_reply = None;
+        let mut settings_reply = None;
+        let mut requested_folders = None;
         if let Some(command) = command {
             if !matches!(command, Command::Refresh(_)) {
                 shared.maintenance_pending.store(false, Ordering::Release);
@@ -404,8 +420,13 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                     None
                 }
                 Command::Types(types, reply) => {
-                    type_reply = Some(reply);
+                    settings_reply = Some(reply);
                     Some(types)
+                }
+                Command::IgnoredFolders(names, reply) => {
+                    settings_reply = Some(reply);
+                    requested_folders = Some(names);
+                    None
                 }
                 Command::Recycle(meta, reply) => {
                     let result = (|| -> Result<()> {
@@ -444,8 +465,8 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
             paused = false;
             let mut status = shared.status.lock().unwrap();
             status.phase = "starting".into();
-            status.message = if requested_types.is_some() {
-                "正在保存类型选择并清理旧索引"
+            status.message = if settings_reply.is_some() {
+                "正在保存索引设置并清理旧索引"
             } else if rebuild {
                 "正在准备重建；仍可搜索已提交的索引"
             } else {
@@ -460,7 +481,9 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                 let loaded = (|| -> Result<()> {
                     let data = DataDirectory::open(&root, true)?;
                     scope.extensions = data.extensions(&scope.extensions)?;
+                    scope.ignored_folders = data.ignored_folders()?;
                     shared.search.lock().unwrap().extensions = scope.extensions.clone();
+                    shared.search.lock().unwrap().ignored_folders = scope.ignored_folders.clone();
                     let existing = data.active()?;
                     let path = match existing {
                         Some(path) => path,
@@ -504,33 +527,49 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                     active = Some(path);
                     directory = Some(data);
                     shared.status.lock().unwrap().extensions = scope.extensions.clone();
+                    shared.status.lock().unwrap().ignored_folders = scope.ignored_folders.clone();
                     Ok(())
                 })();
                 if let Err(error) = loaded {
-                    if let Some(reply) = type_reply.take() {
+                    set_error(&shared, error.clone());
+                    if let Some(reply) = settings_reply.take() {
                         let _ = reply.send(Err(error.clone()));
                     }
-                    set_error(&shared, error);
                     paused = true;
                     continue;
                 }
             }
-            if let Some(types) = requested_types {
+            if settings_reply.is_some() {
                 let changed = (|| -> Result<()> {
                     let data = directory.as_ref().unwrap();
-                    data.save_extensions(&types)?;
-                    scope.extensions = types;
+                    if let Some(types) = requested_types {
+                        data.save_extensions(&types)?;
+                        scope.extensions = types;
+                    }
+                    if let Some(names) = requested_folders {
+                        data.save_ignored_folders(&names)?;
+                        scope.ignored_folders = names;
+                        // Recreate the callback with the new scope before reconciling missed events.
+                        watcher = None;
+                    }
                     {
                         let mut state = shared.search.lock().unwrap();
                         state.session = None;
                         state.extensions = scope.extensions.clone();
+                        state.ignored_folders = scope.ignored_folders.clone();
                     }
-                    shared.status.lock().unwrap().extensions = scope.extensions.clone();
+                    {
+                        let mut status = shared.status.lock().unwrap();
+                        status.extensions = scope.extensions.clone();
+                        status.ignored_folders = scope.ignored_folders.clone();
+                        status.complete = false;
+                    }
                     let store = store.as_mut().unwrap();
                     let excluded: Vec<_> = known
                         .values()
                         .filter(|meta| {
                             !extract::matches_extensions(Path::new(&meta.path), &scope.extensions)
+                                || scope.excluded(Path::new(&meta.path))
                         })
                         .map(|meta| meta.path.clone())
                         .collect();
@@ -544,21 +583,23 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                             known.remove(&index::key(path));
                         }
                         shared.status.lock().unwrap().message = format!(
-                            "正在应用类型：已清理 {} / {total} 条旧索引",
+                            "正在应用索引设置：已清理 {} / {total} 条旧索引",
                             ((number + 1) * COMMIT_FILES).min(total)
                         );
                     }
                     publish(&shared, store, false);
                     Ok(())
                 })();
-                if let Some(reply) = type_reply.take() {
-                    let _ = reply.send(changed.clone());
-                }
-                if let Err(error) = changed {
+                if let Err(error) = &changed {
                     if let Some(store) = &mut store {
                         let _ = store.rollback();
                     }
-                    set_error(&shared, error);
+                    set_error(&shared, error.clone());
+                }
+                if let Some(reply) = settings_reply.take() {
+                    let _ = reply.send(changed.clone());
+                }
+                if changed.is_err() {
                     paused = true;
                     continue;
                 }
@@ -882,6 +923,9 @@ impl Scan<'_> {
             return Ok(true);
         }
         if metadata.is_dir() {
+            if filesystem::ignored_directory(path, &self.scope.ignored_folders) {
+                return Ok(true);
+            }
             let entries = match fs::read_dir(path) {
                 Ok(entries) => entries,
                 Err(_) => {

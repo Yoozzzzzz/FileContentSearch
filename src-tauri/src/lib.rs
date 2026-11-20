@@ -64,6 +64,16 @@ async fn set_index_types(
         .map_err(|_| "类型更新任务异常")?
 }
 #[tauri::command]
+async fn set_ignored_folders(
+    engine: tauri::State<'_, Arc<Engine>>,
+    names: Vec<String>,
+) -> Result<(), String> {
+    let engine = engine.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || engine.set_ignored_folders(names))
+        .await
+        .map_err(|_| "忽略文件夹更新任务异常")?
+}
+#[tauri::command]
 async fn recycle_selected(
     engine: tauri::State<'_, Arc<Engine>>,
     request: u64,
@@ -240,6 +250,7 @@ pub fn run() {
             previews,
             selected_path,
             set_index_types,
+            set_ignored_folders,
             recycle_selected,
             open_selected
         ])

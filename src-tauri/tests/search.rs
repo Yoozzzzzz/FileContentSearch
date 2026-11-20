@@ -20,6 +20,44 @@ fn all(session: &mut Session) -> Vec<String> {
 }
 
 #[test]
+fn ignored_folders_filter_old_index_before_pagination() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path()).unwrap();
+    for i in 0..130 {
+        insert(&store, &format!(r"C:\project\.VENV\{i}.txt"), "policy");
+    }
+    for i in 0..75 {
+        insert(
+            &store,
+            &format!(r"C:\project\.venv-backup\{i}.txt"),
+            "policy",
+        );
+    }
+    insert(&store, r"C:\project\cache.txt", "policy");
+    insert(&store, r"C:\project\cache.txt\hidden.txt", "policy");
+    store.commit().unwrap();
+    let mut filtered = Session::filtered(
+        &store.reader,
+        1,
+        "policy",
+        Some(vec!["txt".into()]),
+        vec![".venv".into(), "cache.txt".into()],
+    )
+    .unwrap();
+    let paths = all(&mut filtered);
+    assert_eq!(paths.len(), 76);
+    assert!(
+        paths
+            .iter()
+            .all(|p| p.contains(".venv-backup") || p == r"C:\project\cache.txt")
+    );
+    assert_eq!(
+        all(&mut Session::new(&store.reader, 2, "policy").unwrap()).len(),
+        207
+    );
+}
+
+#[test]
 fn inventory_counts_only_live_files_in_its_snapshot() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = Store::open(temp.path()).unwrap();

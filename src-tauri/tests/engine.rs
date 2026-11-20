@@ -522,3 +522,154 @@ fn fresh_defaults_only_index_documents_and_saved_choices_survive_restart() {
     assert_eq!(query_all(&engine, 1, "自选类型"), ["note.txt"]);
     engine.stop();
 }
+
+#[test]
+fn ignored_folder_names_validate_and_save_without_losing_settings() {
+    use file_content_search::filesystem::normalize_ignored_folders;
+    let names =
+        normalize_ignored_folders(&[" .VENV ".into(), ".venv".into(), "资料😀".into()]).unwrap();
+    assert_eq!(names, [".venv", "资料😀"]);
+    for invalid in [
+        "",
+        " ",
+        ".",
+        "..",
+        "cache.",
+        "a/b",
+        r"a\b",
+        r"C:\cache",
+        "*.tmp",
+        "a?",
+        "a\0b",
+    ] {
+        assert!(
+            normalize_ignored_folders(&[invalid.into()]).is_err(),
+            "{invalid:?}"
+        );
+    }
+    assert!(normalize_ignored_folders(&["a".repeat(256)]).is_err());
+    assert!(normalize_ignored_folders(&vec!["cache".into(); 257]).is_err());
+    let temp = tempfile::tempdir().unwrap();
+    let data = DataDirectory::open(&temp.path().join("index"), true).unwrap();
+    assert!(data.ignored_folders().unwrap().is_empty());
+    data.save_extensions(&["md".into()]).unwrap();
+    data.save_ignored_folders(&names).unwrap();
+    assert_eq!(data.ignored_folders().unwrap(), names);
+    assert_eq!(data.extensions(&[]).unwrap(), ["md"]);
+    fs::create_dir(data.root.join("ignored-folders.next")).unwrap();
+    assert!(data.save_ignored_folders(&[]).is_err());
+    assert_eq!(data.ignored_folders().unwrap(), names);
+    fs::remove_dir(data.root.join("ignored-folders.next")).unwrap();
+    fs::write(data.root.join("ignored-folders.json"), b"broken").unwrap();
+    assert!(data.ignored_folders().is_err());
+    data.save_ignored_folders(&[]).unwrap();
+    assert!(data.ignored_folders().unwrap().is_empty());
+}
+
+#[test]
+fn ignored_folders_reconcile_watch_rebuild_and_survive_restart() {
+    let temp = tempfile::tempdir().unwrap();
+    let docs = temp.path().join("docs");
+    for folder in [
+        ".venv",
+        "nested/.VENV",
+        ".venv-backup",
+        "nested/cache.txt",
+        "资料😀",
+        "keep",
+    ] {
+        fs::create_dir_all(docs.join(folder)).unwrap();
+    }
+    for i in 0..129 {
+        fs::write(
+            docs.join(format!(".venv/ignored-{i}.txt")),
+            "folder policy token",
+        )
+        .unwrap();
+    }
+    for folder in ["nested/.VENV", "nested/cache.txt", "资料😀", ".venv-backup"] {
+        fs::write(docs.join(folder).join("sample.txt"), "folder policy token").unwrap();
+    }
+    fs::write(docs.join("cache.txt"), "folder policy token").unwrap();
+    for i in 0..75 {
+        fs::write(
+            docs.join(format!("keep/keep-{i}.txt")),
+            "folder policy token",
+        )
+        .unwrap();
+    }
+    assert_ne!(
+        unsafe {
+            windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+                file_content_search::filesystem::wide(&docs.join(".venv")).as_ptr(),
+                windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+            )
+        },
+        0
+    );
+    let data = temp.path().join("index");
+    let scope = test_scope(vec![docs.clone()], vec![data.clone()]);
+    let engine = Engine::start(scope.clone(), data.clone());
+    engine.refresh(false).unwrap();
+    await_index(&engine, 209);
+    engine.set_extensions(vec!["txt".into()]).unwrap();
+    await_index(&engine, 209);
+    assert_eq!(query_all(&engine, 1, "policy").len(), 209);
+    engine
+        .set_ignored_folders(vec![
+            " .VENV ".into(),
+            ".venv".into(),
+            "cache.txt".into(),
+            "资料😀".into(),
+        ])
+        .unwrap();
+    assert!(
+        engine.previews(1, &[0], true).is_err(),
+        "old snapshots must be released"
+    );
+    assert_eq!(query_all(&engine, 2, "policy").len(), 77);
+    await_index(&engine, 77);
+    assert_eq!(
+        engine.status().ignored_folders,
+        [".venv", "cache.txt", "资料😀"]
+    );
+    assert_eq!(
+        fs::read_to_string(docs.join(".venv/ignored-0.txt")).unwrap(),
+        "folder policy token"
+    );
+    fs::create_dir(data.join("ignored-folders.next")).unwrap();
+    assert!(engine.set_ignored_folders(vec![]).is_err());
+    assert_eq!(
+        engine.status().ignored_folders,
+        [".venv", "cache.txt", "资料😀"]
+    );
+    assert_eq!(query_all(&engine, 3, "policy").len(), 77);
+    fs::remove_dir(data.join("ignored-folders.next")).unwrap();
+    engine.refresh(false).unwrap();
+    await_index(&engine, 77);
+    fs::write(docs.join(".venv/new.txt"), "folder policy token").unwrap();
+    fs::write(docs.join("keep/moving.txt"), "folder policy token").unwrap();
+    await_index(&engine, 78);
+    fs::rename(docs.join("keep/moving.txt"), docs.join(".venv/moving.txt")).unwrap();
+    await_index(&engine, 77);
+    fs::rename(docs.join(".venv/moving.txt"), docs.join("keep/moving.txt")).unwrap();
+    await_index(&engine, 78);
+    engine.refresh(true).unwrap();
+    await_index(&engine, 78);
+    engine.stop();
+    drop(engine);
+    let engine = Engine::start(scope, data);
+    await_index(&engine, 78);
+    assert_eq!(engine.status().extensions, ["txt"]);
+    assert_eq!(
+        engine.status().ignored_folders,
+        [".venv", "cache.txt", "资料😀"]
+    );
+    engine.set_ignored_folders(vec![]).unwrap();
+    await_index(&engine, 211);
+    assert_eq!(query_all(&engine, 1, "policy").len(), 211);
+    // Removing a rule must also update the watcher, not just the initial rescan.
+    fs::write(docs.join(".venv/after-restore.txt"), "folder policy token").unwrap();
+    await_index(&engine, 212);
+    engine.stop();
+}

@@ -274,6 +274,7 @@ pub struct Session {
     fields: Fields,
     query: String,
     extensions: Option<Vec<String>>,
+    ignored_folders: Vec<String>,
     paths: Vec<tantivy::columnar::StrColumn>,
     scorers: Vec<Box<dyn Scorer>>,
     segment: usize,
@@ -290,13 +291,14 @@ struct CachedDocument {
 }
 impl Session {
     pub fn new(reader: &IndexReader, request: u64, input: &str) -> Result<Self> {
-        Self::filtered(reader, request, input, None)
+        Self::filtered(reader, request, input, None, Vec::new())
     }
     pub fn filtered(
         reader: &IndexReader,
         request: u64,
         input: &str,
         extensions: Option<Vec<String>>,
+        ignored_folders: Vec<String>,
     ) -> Result<Self> {
         if let Some(ref types) = extensions
             && !types.is_empty()
@@ -351,6 +353,7 @@ impl Session {
             fields,
             query,
             extensions,
+            ignored_folders,
             paths,
             scorers,
             segment: 0,
@@ -381,13 +384,16 @@ impl Session {
             if segment.is_deleted(doc_id) {
                 continue;
             }
-            if let Some(types) = &self.extensions {
+            if self.extensions.is_some() || !self.ignored_folders.is_empty() {
                 let column = &self.paths[self.segment];
                 let mut path = String::new();
                 if let Some(ord) = column.term_ords(doc_id).next() {
                     column.ord_to_str(ord, &mut path).map_err(error)?;
                 }
-                if !crate::extract::matches_extensions(Path::new(&path), types) {
+                if self.extensions.as_ref().is_some_and(|types| {
+                    !crate::extract::matches_extensions(Path::new(&path), types)
+                }) || crate::filesystem::ignored_file(Path::new(&path), &self.ignored_folders)
+                {
                     if self.touched.elapsed() >= Duration::from_millis(25) {
                         break;
                     }

@@ -8,6 +8,7 @@
     "dev": "vite --host 127.0.0.1 --port 1420 --strictPort",
     "check": "tsc --noEmit",
     "build": "npm run check && vite build",
+    "package": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-release.ps1",
     "tauri": "tauri"
   },
   "dependencies": { "@tauri-apps/api": "2.12.5", "@tanstack/virtual-core": "3.19.11" },

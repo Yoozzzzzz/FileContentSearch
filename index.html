@@ -1,19 +1,79 @@
 <!doctype html>
 <html lang="zh-CN">
-<head><meta charset="UTF-8"/><meta name="viewport" content="width=device-width,initial-scale=1.0"/><title>FileContentSearch</title></head>
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+  <title>FileContentSearch</title>
+</head>
 <body>
-<main>
-<header><div><h1>FileContentSearch</h1><span class="muted">本机文档内容检索</span></div><div class="toolbar"><button id="types">索引类型</button><button id="refresh">建立本机索引</button><button id="rebuild" disabled>重建</button><button id="cancel" disabled>取消任务</button><button id="details" aria-expanded="false" aria-controls="index-details">索引详情</button></div></header>
-<section class="search-bar"><label for="query">搜索文档内容</label><div class="search-input"><span aria-hidden="true">⌕</span><input id="query" type="search" autocomplete="off" spellcheck="false" placeholder="输入记得的原文，例如：合同签署" maxlength="512" disabled/><kbd>Ctrl K</kbd></div><p class="hint">连续文字匹配 · 英文不区分大小写 · 仅在本机处理</p></section>
-<div id="index-status" role="status" aria-live="polite">正在连接本机引擎…</div>
-<section id="index-details" hidden><h2>索引范围与状态</h2><p id="coverage"></p><p id="inventory"></p><p id="roots"></p><p id="exclusions"></p><p>索引含有提取原文，默认未加密。生产索引位于 D:\FileContentSearchData。</p><ol id="failures"></ol></section>
-<section class="workspace" aria-label="搜索工作区">
-<div class="results-pane"><div class="pane-heading"><h2>匹配文件</h2><span id="count" role="status" aria-live="polite">等待搜索</span></div><div class="result-controls"><label for="result-type">文件类型</label><select id="result-type"><option value="">全部已选类型</option></select><button id="expand-all" title="展开目录树">展开</button><button id="collapse-all" title="折叠目录树">折叠</button></div><div id="result-message" class="empty">建立索引后，输入关键词开始搜索。</div><div id="results" role="tree" aria-label="命中文件目录树，上下选择、左右展开折叠" tabindex="0"><div id="result-items" role="none"></div></div><button id="more" hidden>继续查找 / 加载更多</button></div>
-<article class="preview-pane" aria-label="文档预览"><div id="preview-empty" class="empty"><span class="document-icon" aria-hidden="true">▤</span><h2>从内容找到文件</h2><p>选择左侧文件，查看带位置的命中片段。</p><p class="muted">支持文本、DOCX 正文与表格、文字版 PDF。</p></div><div id="preview" hidden><h2 id="file-name"></h2><p id="file-path"></p><div class="toolbar"><button id="open">打开原文件</button><button id="folder">所在文件夹</button><button id="copy">复制路径</button><button id="delete" class="danger">移入回收站</button></div><p class="hint">以下为提取文本；最多显示 8 组命中片段。</p><div id="snippets"></div></div></article>
-</section>
-<footer><span id="notice" role="status" aria-live="polite">索引只读源文件 · 删除需确认并移入回收站</span><span>退出后停止监听</span></footer>
-</main><script type="module" src="/src/main.ts"></script>
-<dialog id="types-dialog" aria-labelledby="types-heading"><h2 id="types-heading">选择要索引的文件类型</h2><p>只索引勾选的类型。取消勾选会移除该类型的旧索引，原文件保留；新增类型会继续扫描并建立索引。</p><div class="toolbar"><button id="types-default">恢复默认：DOCX / PDF / MD / Markdown</button><button id="types-all">全选</button></div><fieldset id="type-options"><legend>支持的扩展名（不包含 JSON）</legend></fieldset><p id="types-notice" role="status"></p><div class="dialog-actions"><button id="types-close">取消</button><button id="types-save">应用并更新索引</button></div></dialog>
-<dialog id="rebuild-dialog" aria-labelledby="rebuild-heading"><h2 id="rebuild-heading">重建索引？</h2><p>重新提取已选类型的文件。后台准备和重建期间可继续搜索旧索引，完成后自动切换；原文件保持不变。</p><div class="dialog-actions"><button id="rebuild-close" autofocus>取消</button><button id="rebuild-confirm">开始重建</button></div></dialog>
-<dialog id="recycle-dialog" aria-labelledby="recycle-heading"><h2 id="recycle-heading">将文件移入回收站？</h2><p id="recycle-path"></p><p>只处理这个文件。之后可在 Windows 回收站中恢复。</p><p id="recycle-notice" role="status"></p><div class="dialog-actions"><button id="recycle-close" autofocus>取消</button><button id="recycle-confirm" class="danger">移入回收站</button></div></dialog>
-</body></html>
+<main class="app-shell">
+  <aside class="sidebar" aria-label="应用导航">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">⌁</span>
+      <div>
+        <strong>FileContentSearch</strong>
+        <span>本机文档检索</span>
+      </div>
+    </div>
+    <nav class="sidebar-nav" aria-label="主导航">
+      <span class="nav-label">工作区</span>
+      <button class="nav-item is-active" type="button" aria-current="page"><span class="nav-icon" aria-hidden="true">▦</span><span>全部文档</span></button>
+      <div class="nav-item is-muted" aria-disabled="true"><span class="nav-icon" aria-hidden="true">◷</span><span>最近搜索</span><small>暂空</small></div>
+      <div class="nav-item is-muted" aria-disabled="true"><span class="nav-icon" aria-hidden="true">☆</span><span>收藏文件</span><small>暂空</small></div>
+      <span class="nav-label">管理</span>
+      <button id="details" class="nav-item" type="button" aria-expanded="false" aria-controls="index-details"><span class="nav-icon" aria-hidden="true">⌗</span><span>索引目录</span></button>
+      <button id="types" class="nav-item" type="button"><span class="nav-icon" aria-hidden="true">⚙</span><span>索引设置</span></button>
+      <button id="ignored-folders" class="nav-item" type="button"><span class="nav-icon" aria-hidden="true">⊘</span><span>忽略文件夹</span></button>
+    </nav>
+    <div class="sidebar-status">
+      <div class="status-heading"><span>当前索引</span><span class="status-live">LOCAL</span></div>
+      <div id="index-status" role="status" aria-live="polite">正在连接本机引擎…</div>
+    </div>
+  </aside>
+  <section class="main-column">
+    <header class="topbar">
+      <div class="breadcrumbs"><span class="eyebrow">工作台</span><span class="crumb-divider">/</span><span>全部文档</span></div>
+      <div class="toolbar topbar-actions"><button id="refresh" type="button">建立本机索引</button><button id="rebuild" type="button" disabled>重建</button><button id="cancel" type="button" disabled>取消任务</button></div>
+    </header>
+    <section class="search-hero" aria-labelledby="search-heading">
+      <div class="hero-copy"><span class="eyebrow">本机内容检索</span><h1 id="search-heading">找到你记得的那句话</h1><p>从本机文档里，快速找回原文出现的位置。</p></div>
+      <div class="search-bar">
+        <label for="query">搜索文档内容</label>
+        <div id="search-input" class="search-input"><span id="query-icon" aria-hidden="true">⌕</span><input id="query" type="search" autocomplete="off" spellcheck="false" placeholder="输入记得的原文，例如：合同签署" maxlength="512" disabled/><kbd>Ctrl K</kbd></div>
+        <div class="search-meta">
+          <label class="filter-control" for="result-type"><span>文件类型</span><select id="result-type"><option value="">全部已选类型</option></select></label>
+          <span class="filter-chip"><span>搜索目录</span><strong>本机固定磁盘</strong></span>
+          <span class="filter-chip"><span>匹配方式</span><strong>连续字面</strong></span>
+          <div class="example-queries"><span>试试</span><button class="example-query" type="button" data-example="合同签署">合同签署</button><button class="example-query" type="button" data-example="通信协议">通信协议</button><button class="example-query" type="button" data-example="设备管理">设备管理</button><button class="example-query" type="button" data-example="安全须知">安全须知</button></div>
+        </div>
+        <p class="hint">连续文字匹配 · 英文不区分大小写 · 仅在本机处理</p>
+      </div>
+    </section>
+    <section id="index-details" hidden>
+      <div class="details-heading"><span class="eyebrow">索引诊断</span><h2>索引范围与状态</h2></div>
+      <p id="coverage"></p><p id="inventory"></p><p id="roots"></p><p id="exclusions"></p><p>索引含有提取原文，默认未加密。生产索引位于 D:\FileContentSearchData。</p><ol id="failures"></ol>
+    </section>
+    <section class="workspace" aria-label="搜索工作区">
+      <div class="results-pane">
+        <div class="pane-heading"><div><span class="eyebrow">搜索结果</span><h2>匹配文件</h2></div><span id="count" role="status" aria-live="polite">等待搜索</span></div>
+        <div class="result-controls"><span class="results-note">按目录整理</span><div class="result-actions"><button id="expand-all" type="button" title="展开目录树">展开</button><button id="collapse-all" type="button" title="折叠目录树">折叠</button></div></div>
+        <div id="result-message" class="empty">建立索引后，输入关键词开始搜索。</div>
+        <div id="results" role="tree" aria-label="命中文件目录树，上下选择、左右展开折叠" tabindex="0"><div id="result-items" role="none"></div></div>
+        <button id="more" type="button" hidden>继续查找 / 加载更多</button>
+      </div>
+      <article class="preview-pane" aria-label="文档预览">
+        <div class="preview-label"><span class="eyebrow">阅读区域</span><span>命中片段</span></div>
+        <div id="preview-empty" class="empty"><span class="document-icon" aria-hidden="true">▤</span><h2>输入关键词，开始查找本机文档</h2><p>选择左侧文件后，这里会显示带位置的命中片段。</p><div class="empty-actions"><button class="example-query" type="button" data-example="合同签署">合同签署</button><button class="example-query" type="button" data-example="通信协议">通信协议</button><button class="example-query" type="button" data-example="设备管理">设备管理</button><button class="example-query" type="button" data-example="安全须知">安全须知</button></div></div>
+        <div id="preview" hidden><div class="document-heading"><div><span class="eyebrow">当前文件</span><h2 id="file-name"></h2></div><span class="paper-label">TEXT</span></div><p id="file-path"></p><div class="toolbar preview-actions"><button id="open" type="button">打开原文件</button><button id="folder" type="button">所在文件夹</button><button id="copy" type="button">复制路径</button><button id="delete" class="danger" type="button">移入回收站</button></div><p class="hint">以下为提取文本；最多显示 8 组命中片段。</p><div id="snippets"></div></div>
+      </article>
+    </section>
+    <footer><span id="notice" role="status" aria-live="polite">索引只读源文件 · 删除需确认并移入回收站</span><span>退出后停止监听</span></footer>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+<dialog id="types-dialog" aria-labelledby="types-heading"><h2 id="types-heading">选择要索引的文件类型</h2><p>只索引勾选的类型。取消勾选会移除该类型的旧索引，原文件保留；新增类型会继续扫描并建立索引。</p><div class="toolbar"><button id="types-default" type="button">恢复默认：DOCX / PDF / MD / Markdown</button><button id="types-all" type="button">全选</button></div><fieldset id="type-options"><legend>支持的扩展名（不包含 JSON）</legend></fieldset><p id="types-notice" role="status"></p><div class="dialog-actions"><button id="types-close" type="button">取消</button><button id="types-save" type="button">应用并更新索引</button></div></dialog>
+<dialog id="ignored-dialog" aria-labelledby="ignored-heading"><h2 id="ignored-heading">忽略文件夹名称</h2><p id="ignored-help">每行一个名称，例如 .venv、__pycache__。匹配扫描范围内任意层级的完整文件夹名称，不区分英文大小写，包含其全部子目录；请勿输入路径或通配符。</p><label for="ignored-names">自定义忽略列表（最多 256 项）</label><textarea id="ignored-names" rows="5" maxlength="66000" spellcheck="false" placeholder=".venv&#10;__pycache__" aria-describedby="ignored-help ignored-notice"></textarea><p>应用后会清理这些目录的旧索引，原文件保留。删除某行可恢复该名称目录的索引；留空可清除全部自定义规则。系统目录、.git、node_modules 等内置排除仍然生效。</p><p id="ignored-notice" role="status"></p><div class="dialog-actions"><button id="ignored-close" type="button">取消</button><button id="ignored-save" type="button">应用并更新索引</button></div></dialog>
+<dialog id="rebuild-dialog" aria-labelledby="rebuild-heading"><h2 id="rebuild-heading">重建索引？</h2><p>重新提取已选类型的文件。后台准备和重建期间可继续搜索旧索引，完成后自动切换；原文件保持不变。</p><div class="dialog-actions"><button id="rebuild-close" type="button" autofocus>取消</button><button id="rebuild-confirm" type="button">开始重建</button></div></dialog>
+<dialog id="recycle-dialog" aria-labelledby="recycle-heading"><h2 id="recycle-heading">将文件移入回收站？</h2><p id="recycle-path"></p><p>只处理这个文件。之后可在 Windows 回收站中恢复。</p><p id="recycle-notice" role="status"></p><div class="dialog-actions"><button id="recycle-close" type="button" autofocus>取消</button><button id="recycle-confirm" class="danger" type="button">移入回收站</button></div></dialog>
+</body>
+</html>

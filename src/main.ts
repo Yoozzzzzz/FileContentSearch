@@ -8,10 +8,12 @@ type Page = { request: number; offset: number; hits: Hit[]; found: number; compl
 type Part = { text: string; matched: boolean };
 type Snippet = { location: number; kind: "line" | "paragraph" | "page"; parts: Part[] };
 type Preview = { request: number; id: number; snippets: Snippet[] };
-type Status = { default_extensions: string[]; extensions: string[]; available_extensions: string[]; phase: string; ready: boolean; complete: boolean; indexed: number; checked: number; failed: number; last_updated: number; version: number; roots: string[]; exclusions: string[]; failures: { path: string; reason: string }[]; message: string };
+type Status = { ignored_folders: string[]; default_extensions: string[]; extensions: string[]; available_extensions: string[]; phase: string; ready: boolean; complete: boolean; indexed: number; checked: number; failed: number; last_updated: number; version: number; roots: string[]; exclusions: string[]; failures: { path: string; reason: string }[]; message: string };
 type Statistics = { total: number; source_bytes: number; text: number; docx: number; pdf: number };
 const el = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
 const query = el<HTMLInputElement>("query");
+const searchInput = el("search-input");
+const queryIcon = el("query-icon");
 const scroller = el("results");
 const items = el("result-items");
 const message = el("result-message");
@@ -23,6 +25,9 @@ let rows: TreeRow[] = [];
 let activeKey = "";
 const collapsed = new Set<string>();
 let configuredTypes: string[] = [];
+let ignoredFolders: string[] = [];
+let savingFolders = false;
+let ignoredDraft: string | null = null;
 let availableTypes: string[] = [];
 let defaultTypes: string[] = [];
 let submittingRefresh = false;
@@ -44,6 +49,10 @@ const summaries = new Map<number, Snippet[]>();
 const failedSummaries = new Set<number>();
 const notify = (text: unknown) => { el("notice").textContent = String(text); };
 const button = (id: string) => el<HTMLButtonElement>(id);
+function setSearchBusy(busy: boolean) {
+  searchInput.classList.toggle("is-searching", busy);
+  queryIcon.classList.toggle("is-loading", busy);
+}
 function textParts(target: HTMLElement, parts: Part[]) {
   target.replaceChildren(...parts.map(part => {
     const node = document.createElement(part.matched ? "mark" : "span");
@@ -104,6 +113,7 @@ function paintReady() {
   }));
 }
 function render() {
+  setSearchBusy(querying || paging);
   items.style.height = virtual.getTotalSize() + "px";
   const virtualRows = virtual.getVirtualItems();
   items.replaceChildren(...virtualRows.map(row => {
@@ -211,6 +221,7 @@ async function select(index: number) {
 }
 function beginSearch() {
   if (composing || !ready) return;
+  setSearchBusy(true);
   request += 1; started = performance.now(); painted = false;
   timings = { engineMs: 0, readMs: 0, verifyMs: 0, searchRoundTripMs: 0, summaryRoundTripMs: 0 };
   hits = []; complete = false; selected = -1; activeKey = ""; collapsed.clear(); paging = true;
@@ -247,6 +258,12 @@ query.addEventListener("input", event => {
   compositionValue = null;
   if (!duplicateCommit) beginSearch();
 });
+document.querySelectorAll<HTMLButtonElement>("[data-example]").forEach(example => example.addEventListener("click", () => {
+  if (!ready) { notify("索引准备完成后才能搜索"); return; }
+  query.value = example.dataset.example ?? "";
+  query.focus();
+  beginSearch();
+}));
 scroller.addEventListener("keydown", event => {
   let target = rows.findIndex(row => row.key === activeKey);
   const entry = rows[target];
@@ -291,16 +308,19 @@ button("details").addEventListener("click", async () => {
   finally { statisticsBusy = false; }
 });
 function taskButtons() {
-  button("refresh").disabled = engineBusy || submittingRefresh || savingTypes;
-  button("rebuild").disabled = engineBusy || submittingRefresh || savingTypes || !ready;
-  button("types").disabled = savingTypes || submittingRefresh;
+  button("refresh").disabled = engineBusy || submittingRefresh || savingTypes || savingFolders;
+  button("rebuild").disabled = engineBusy || submittingRefresh || savingTypes || savingFolders || !ready;
+  button("types").disabled = savingTypes || submittingRefresh || savingFolders;
+  button("ignored-folders").disabled = savingFolders || savingTypes || submittingRefresh;
+  button("ignored-folders").textContent = savingFolders ? "正在应用忽略…" : "忽略文件夹";
   button("types").textContent = savingTypes ? "正在应用类型…" : "索引类型";
   button("cancel").disabled = !canCancel;
 }
 async function refresh(rebuild: boolean) {
-  if (submittingRefresh || savingTypes) return;
+  if (submittingRefresh || savingTypes || savingFolders) return;
   submittingRefresh = true; taskButtons();
   const feedback = rebuild ? "正在提交重建任务，可继续搜索已有索引…" : "正在提交索引刷新任务…";
+  el("index-status").classList.add("is-busy"); el("index-status").classList.remove("is-ready");
   notify(feedback); el("index-status").textContent = feedback;
   try {
     await invoke("refresh_index", { rebuild });
@@ -338,21 +358,25 @@ async function poll() {
     availableTypes = status.available_extensions;
     defaultTypes = status.default_extensions;
     const typesChanged = syncTypes(status.extensions);
+    const foldersChanged = JSON.stringify(ignoredFolders) !== JSON.stringify(status.ignored_folders);
+    ignoredFolders = status.ignored_folders;
     const busy = ["queued", "starting", "scanning", "rebuilding"].includes(status.phase);
     ready = status.ready; query.disabled = !ready;
     engineBusy = busy; canCancel = busy && status.phase !== "queued"; taskButtons();
+    el("index-status").classList.toggle("is-busy", busy);
+    el("index-status").classList.toggle("is-ready", ready && !busy);
     button("refresh").textContent = ready ? "刷新索引" : "建立本机索引";
     el("index-status").textContent = status.message + " · 已索引 " + status.indexed.toLocaleString() + " 个文件" + (busy ? " · 已检查 " + status.checked.toLocaleString() : "") + (status.failed ? " · 累计 " + status.failed + " 次失败或跳过" : "") + (!status.complete && ready ? " · 覆盖尚未完整" : "");
     el("roots").textContent = "扫描范围：" + status.roots.join("；");
-    el("exclusions").textContent = "排除：" + status.exclusions.join("；");
+    el("exclusions").textContent = "排除：" + status.exclusions.join("；") + (ignoredFolders.length ? "；自定义文件夹名称：" + ignoredFolders.join("、") : "");
     el("coverage").textContent = "最近提交：" + (status.last_updated ? new Date(status.last_updated * 1000).toLocaleString() : "尚无") + " · " + (status.complete ? "范围复核完成" : "范围尚未完整复核");
     el("failures").replaceChildren(...status.failures.map(failure => { const li = document.createElement("li"); li.textContent = failure.reason + " — " + failure.path; return li; }));
-    if (typesChanged || (version !== status.version && !busy)) {
+    if (typesChanged || foldersChanged || (version !== status.version && !busy)) {
       version = status.version;
       if (query.value) { beginSearch(); notify("索引已更新，搜索结果已刷新。"); }
     }
     if (ready && !query.value && !started) message.textContent = "输入连续原文，查找包含它的文件。";
-  } catch { el("index-status").textContent = "无法连接本机引擎，请通过桌面程序启动。"; }
+  } catch { el("index-status").classList.remove("is-busy", "is-ready"); el("index-status").textContent = "无法连接本机引擎，请通过桌面程序启动。"; }
   finally { polling = false; }
 }
 query.addEventListener("keydown", event => { if (event.key === "Enter" && !composing) beginSearch(); });
@@ -393,9 +417,10 @@ for (const id of ["types-default", "types-all"]) button(id).addEventListener("cl
 });
 button("types-close").addEventListener("click", () => typesDialog.close());
 button("types-save").addEventListener("click", async () => {
-  const extensions = chosenTypes(); if (!extensions.length || savingTypes) return;
+  const extensions = chosenTypes(); if (!extensions.length || savingTypes || savingFolders || submittingRefresh) return;
   savingTypes = true; taskButtons(); typesDialog.close();
   const feedback = "正在后台应用类型；等待当前文件结束后清理旧索引，可继续使用页面…";
+  el("index-status").classList.add("is-busy"); el("index-status").classList.remove("is-ready");
   notify(feedback); el("index-status").textContent = feedback;
   try {
     await invoke("set_index_types", { extensions });
@@ -403,6 +428,34 @@ button("types-save").addEventListener("click", async () => {
     notify("索引类型已保存，正在按新选择更新索引。");
   } catch (error) { notify("应用类型失败：" + String(error)); }
   finally { savingTypes = false; taskButtons(); updateTypeSave(); }
+});
+const ignoredDialog = el<HTMLDialogElement>("ignored-dialog");
+const ignoredNames = el<HTMLTextAreaElement>("ignored-names");
+button("ignored-folders").addEventListener("click", () => {
+  ignoredNames.value = ignoredDraft ?? ignoredFolders.join("\n");
+  el("ignored-notice").textContent = "当前索引任务将在文件边界停止，再按新规则继续。";
+  ignoredDialog.showModal(); ignoredNames.focus();
+});
+button("ignored-close").addEventListener("click", () => { ignoredDraft = null; ignoredDialog.close(); });
+ignoredDialog.addEventListener("cancel", () => { ignoredDraft = null; });
+button("ignored-save").addEventListener("click", async () => {
+  if (savingFolders || savingTypes || submittingRefresh) return;
+  const names = ignoredNames.value.split(/\r?\n/).map(name => name.trim()).filter(Boolean);
+  if (names.length > 256 || names.some(name => name.length > 255 || name.endsWith(".") || /[<>:"/\\|?*\x00-\x1f\x7f]/.test(name))) {
+    el("ignored-notice").textContent = "最多 256 项，每项最多 255 个字符；请输入名称，不含路径、通配符、控制字符或末尾句点。";
+    return;
+  }
+  ignoredDraft = ignoredNames.value;
+  savingFolders = true; taskButtons(); ignoredDialog.close();
+  const feedback = "正在后台应用忽略规则并清理旧索引，可继续使用页面…";
+  el("index-status").classList.add("is-busy"); el("index-status").classList.remove("is-ready");
+  notify(feedback); el("index-status").textContent = feedback;
+  try {
+    await invoke("set_ignored_folders", { names });
+    ignoredDraft = null; await poll(); beginSearch();
+    notify("忽略文件夹已保存，正在按新规则更新索引。");
+  } catch (error) { notify("应用忽略文件夹失败：" + String(error)); }
+  finally { savingFolders = false; taskButtons(); }
 });
 const recycleDialog = el<HTMLDialogElement>("recycle-dialog");
 let pendingDelete: { request: number; id: number } | null = null;

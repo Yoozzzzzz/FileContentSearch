@@ -16,6 +16,50 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 const OWNER: &str = "FileContentSearch owned index directory v1\n";
+
+pub fn normalize_ignored_folders(names: &[String]) -> Result<Vec<String>> {
+    if names.len() > 256 {
+        return Err("最多忽略 256 个文件夹名称".into());
+    }
+    let mut normalized = Vec::new();
+    for name in names {
+        let name = name.trim();
+        if name.is_empty()
+            || name.encode_utf16().count() > 255
+            || name.ends_with('.')
+            || name
+                .chars()
+                .any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+        {
+            return Err(
+                "请输入有效的文件夹名称（每项最多 255 个字符），不能包含路径、通配符或末尾句点"
+                    .into(),
+            );
+        }
+        let name = key(name);
+        if !normalized.contains(&name) {
+            normalized.push(name);
+        }
+    }
+    Ok(normalized)
+}
+
+pub fn ignored_directory(path: &Path, names: &[String]) -> bool {
+    !names.is_empty()
+        && Path::new(&key(&path.to_string_lossy()))
+            .components()
+            .any(|part| {
+                part.as_os_str()
+                    .to_str()
+                    .is_some_and(|name| names.iter().any(|n| n == name))
+            })
+}
+
+pub fn ignored_file(path: &Path, names: &[String]) -> bool {
+    path.parent()
+        .is_some_and(|parent| ignored_directory(parent, names))
+}
+
 pub fn wide(path: &Path) -> Vec<u16> {
     path.as_os_str().encode_wide().chain(Some(0)).collect()
 }
@@ -35,6 +79,7 @@ pub fn unsafe_attributes(meta: &fs::Metadata) -> bool {
 #[derive(Clone)]
 pub struct Scope {
     pub extensions: Vec<String>,
+    pub ignored_folders: Vec<String>,
     pub roots: Vec<PathBuf>,
     pub exclusions: Vec<PathBuf>,
     root_keys: Vec<PathBuf>,
@@ -50,6 +95,7 @@ impl Scope {
                 .collect()
         };
         Self {
+            ignored_folders: Vec::new(),
             extensions: crate::extract::DEFAULT_EXTENSIONS
                 .iter()
                 .map(|s| (*s).into())
@@ -135,6 +181,7 @@ impl Scope {
         });
         own_demo
             || installation_root
+            || ignored_file(path, &self.ignored_folders)
             || self
                 .exclusion_keys
                 .iter()
@@ -266,52 +313,71 @@ pub struct DataDirectory {
 }
 impl DataDirectory {
     pub fn extensions(&self, defaults: &[String]) -> Result<Vec<String>> {
-        let path = self.root.join("types.json");
-        let metadata = match fs::symlink_metadata(&path) {
-            Ok(meta) => meta,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(defaults.to_vec());
-            }
-            Err(_) => return Err("无法读取文件类型配置".into()),
-        };
-        if !metadata.is_file() || unsafe_attributes(&metadata) || metadata.len() > 4096 {
-            return Err("文件类型配置超限或为链接".into());
-        }
-        let extensions = serde_json::from_slice::<Vec<String>>(
-            &fs::read(path).map_err(|_| "无法读取文件类型配置")?,
-        )
-        .map_err(|_| "文件类型配置损坏")?;
+        let extensions = self
+            .read_names("types", 4096)?
+            .unwrap_or_else(|| defaults.to_vec());
         crate::extract::validate_extensions(&extensions)?;
         Ok(extensions)
     }
     pub fn save_extensions(&self, extensions: &[String]) -> Result<()> {
         crate::extract::validate_extensions(extensions)?;
+        self.save_names("types", extensions)
+    }
+    pub fn ignored_folders(&self) -> Result<Vec<String>> {
+        normalize_ignored_folders(
+            &self
+                .read_names("ignored-folders", 256 * 1024)?
+                .unwrap_or_default(),
+        )
+    }
+    pub fn save_ignored_folders(&self, names: &[String]) -> Result<()> {
+        self.save_names("ignored-folders", &normalize_ignored_folders(names)?)
+    }
+    fn read_names(&self, name: &str, max_bytes: u64) -> Result<Option<Vec<String>>> {
+        let path = self.root.join(format!("{name}.json"));
+        let metadata = match fs::symlink_metadata(&path) {
+            Ok(meta) => meta,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Ok(None);
+            }
+            Err(_) => return Err(format!("无法读取 {name} 配置")),
+        };
+        if !metadata.is_file() || unsafe_attributes(&metadata) || metadata.len() > max_bytes {
+            return Err(format!("{name} 配置超限或为链接"));
+        }
+        serde_json::from_slice::<Vec<String>>(
+            &fs::read(path).map_err(|_| format!("无法读取 {name} 配置"))?,
+        )
+        .map(Some)
+        .map_err(|_| format!("{name} 配置损坏"))
+    }
+    fn save_names(&self, name: &str, values: &[String]) -> Result<()> {
         self.check_space()?;
-        let temporary = self.root.join("types.next");
+        let temporary = self.root.join(format!("{name}.next"));
         if let Ok(meta) = fs::symlink_metadata(&temporary) {
             if !meta.is_file() || unsafe_attributes(&meta) {
-                return Err("类型暂存配置不安全".into());
+                return Err(format!("{name} 暂存配置不安全"));
             }
-            fs::remove_file(&temporary).map_err(|_| "无法清理类型暂存配置")?;
+            fs::remove_file(&temporary).map_err(|_| format!("无法清理 {name} 暂存配置"))?;
         }
         let mut file = fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&temporary)
-            .map_err(|_| "无法保存文件类型配置")?;
-        file.write_all(&serde_json::to_vec(extensions).map_err(|_| "类型配置编码失败")?)
+            .map_err(|_| format!("无法保存 {name} 配置"))?;
+        file.write_all(&serde_json::to_vec(values).map_err(|_| format!("{name} 配置编码失败"))?)
             .and_then(|_| file.sync_all())
-            .map_err(|_| "无法刷新文件类型配置")?;
+            .map_err(|_| format!("无法刷新 {name} 配置"))?;
         drop(file);
         if unsafe {
             MoveFileExW(
                 wide(&temporary).as_ptr(),
-                wide(&self.root.join("types.json")).as_ptr(),
+                wide(&self.root.join(format!("{name}.json"))).as_ptr(),
                 MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
             )
         } == 0
         {
-            return Err("文件类型配置保存失败".into());
+            return Err(format!("{name} 配置保存失败"));
         }
         Ok(())
     }
