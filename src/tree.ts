@@ -2,7 +2,7 @@ export type TreeHit = { path: string; name: string };
 export type TreeRow = { key: string; name: string; parent: string; depth: number; count: number; hit: number | null; position: number; siblings: number };
 type Branch = { key: string; name: string; children: Map<string, Branch>; files: number[]; count: number };
 
-export function treeRows(hits: TreeHit[], collapsed: Set<string>): TreeRow[] {
+export function treeRows(hits: TreeHit[], collapsed: Set<string>, preserveFileOrder = false): TreeRow[] {
   const root: Branch = { key: "", name: "", children: new Map(), files: [], count: 0 };
   hits.forEach((hit, index) => {
     const parts = hit.path.replaceAll("/", "\\").split("\\");
@@ -21,7 +21,9 @@ export function treeRows(hits: TreeHit[], collapsed: Set<string>): TreeRow[] {
   const rows: TreeRow[] = [];
   function visit(branch: Branch, depth: number) {
     const folders = [...branch.children.values()].sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
-    const files = branch.files.sort((a, b) => hits[a].name.localeCompare(hits[b].name, "zh-CN"));
+    const files = preserveFileOrder
+      ? branch.files
+      : branch.files.sort((a, b) => hits[a].name.localeCompare(hits[b].name, "zh-CN"));
     const siblings = folders.length + files.length;
     folders.forEach((child, index) => {
       rows.push({ key: child.key, name: child.name, parent: branch.key, depth, count: child.count, hit: null, position: index + 1, siblings });

@@ -35,11 +35,82 @@ let submittingRefresh = false;
 let engineBusy = false;
 let canCancel = false;
 const resultType = el<HTMLSelectElement>("result-type");
+const resultSort = el<HTMLSelectElement>("result-sort");
+type Dropdown = { refresh: () => void };
+function enhanceDropdown(select: HTMLSelectElement): Dropdown {
+  const container = select.parentElement!;
+  const label = container.querySelector<HTMLElement>(":scope > span")?.textContent ?? "选择";
+  const trigger = document.createElement("button");
+  trigger.type = "button";
+  trigger.className = "select-trigger";
+  trigger.setAttribute("aria-haspopup", "listbox");
+  trigger.setAttribute("aria-label", label);
+  const menu = document.createElement("div");
+  menu.className = "select-menu";
+  menu.setAttribute("role", "listbox");
+  menu.hidden = true;
+  select.hidden = true;
+  select.setAttribute("aria-hidden", "true");
+  container.append(trigger, menu);
+  const close = () => {
+    menu.hidden = true;
+    container.classList.remove("is-open");
+    trigger.setAttribute("aria-expanded", "false");
+  };
+  const open = () => {
+    menu.hidden = false;
+    container.classList.add("is-open");
+    trigger.setAttribute("aria-expanded", "true");
+    menu.querySelector<HTMLElement>("[aria-selected='true']")?.focus();
+  };
+  const refresh = () => {
+    trigger.textContent = select.selectedOptions[0]?.textContent ?? "";
+    menu.replaceChildren(...[...select.options].map(option => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "select-option";
+      item.textContent = option.textContent;
+      item.dataset.value = option.value;
+      item.setAttribute("role", "option");
+      item.setAttribute("aria-selected", String(option.value === select.value));
+      item.addEventListener("click", () => {
+        select.value = option.value;
+        select.dispatchEvent(new Event("change", { bubbles: true }));
+        refresh();
+        close();
+        trigger.focus();
+      });
+      return item;
+    }));
+  };
+  trigger.setAttribute("aria-expanded", "false");
+  trigger.addEventListener("click", () => container.classList.contains("is-open") ? close() : open());
+  trigger.addEventListener("keydown", event => {
+    if (["Enter", " ", "ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); }
+  });
+  menu.addEventListener("keydown", event => {
+    const options = [...menu.querySelectorAll<HTMLButtonElement>(".select-option")];
+    const current = options.indexOf(document.activeElement as HTMLButtonElement);
+    if (event.key === "Escape") { event.preventDefault(); close(); trigger.focus(); return; }
+    if (event.key === "Tab") { close(); return; }
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      const next = Math.max(0, Math.min(options.length - 1, current + (event.key === "ArrowDown" ? 1 : -1)));
+      options[next]?.focus();
+    }
+  });
+  document.addEventListener("pointerdown", event => { if (!container.contains(event.target as Node)) close(); });
+  select.addEventListener("change", refresh);
+  refresh();
+  return { refresh };
+}
+const resultTypeDropdown = enhanceDropdown(resultType);
+enhanceDropdown(resultSort);
 let composing = false;
 let compositionValue: string | null = null;
 let paging = false;
 let querying = false;
-let queuedQuery: { request: number; query: string; extensions: string[] | null } | null = null;
+let queuedQuery: { request: number; query: string; extensions: string[] | null; sort: string } | null = null;
 let summaryBusy = false;
 let version = 0;
 let started = 0;
@@ -110,7 +181,7 @@ const virtual = new Virtualizer<HTMLDivElement, HTMLDivElement>({
 virtual._didMount();
 virtual._willUpdate();
 function updateVirtual() {
-  rows = treeRows(hits, collapsed);
+  rows = treeRows(hits, collapsed, resultSort.value !== "");
   if (activeKey && !rows.some(row => row.key === activeKey)) activeKey = "";
   virtual.setOptions({ ...virtual.options, count: rows.length });
   virtual._willUpdate();
@@ -263,8 +334,8 @@ function beginSearch() {
   hits = []; complete = false; selected = -1; activeKey = ""; collapsed.clear(); paging = true;
   summaries.clear(); failedSummaries.clear(); scroller.scrollTop = 0;
   el("preview").hidden = true; el("preview-empty").hidden = false;
-  message.textContent = query.value ? "正在查找…" : "输入连续原文，查找包含它的文件。";
-  queuedQuery = { request, query: query.value, extensions: resultType.value ? [resultType.value] : null };
+  message.textContent = query.value ? "正在查找…" : "输入连续原文，查找文件名或正文中的匹配。";
+  queuedQuery = { request, query: query.value, extensions: resultType.value ? [resultType.value] : null, sort: resultSort.value };
   updateVirtual();
   void dispatchSearch();
 }
@@ -279,7 +350,7 @@ async function dispatchSearch() {
     timings.engineMs = data.engine_ms; timings.readMs = data.read_ms; timings.verifyMs = data.verify_ms; timings.searchRoundTripMs = performance.now() - before;
     hits = data.hits; complete = data.complete; paging = false; updateVirtual(); revealFirstHit();
     if (task.query.trim()) scheduleRecent(task.query);
-    if (!query.value) message.textContent = "输入连续原文，查找包含它的文件。";
+    if (!query.value) message.textContent = "输入连续原文，查找文件名或正文中的匹配。";
   } catch (error) {
     if (task.request === request) { complete = true; paging = false; notify(error); message.textContent = String(error); }
   } finally {
@@ -412,7 +483,7 @@ async function poll() {
       version = status.version;
       if (query.value) { beginSearch(); notify("索引已更新，搜索结果已刷新。"); }
     }
-    if (ready && !query.value && !started) message.textContent = "输入连续原文，查找包含它的文件。";
+    if (ready && !query.value && !started) message.textContent = "输入连续原文，查找文件名或正文中的匹配。";
   } catch { el("index-status").classList.remove("is-busy", "is-ready"); el("index-status").textContent = "无法连接本机引擎，请通过桌面程序启动。"; }
   finally { polling = false; }
 }
@@ -425,9 +496,11 @@ function syncTypes(types: string[]) {
   const previous = resultType.value;
   resultType.replaceChildren(new Option("全部已选类型", ""), ...types.map(type => new Option(type.toUpperCase(), type)));
   resultType.value = types.includes(previous) ? previous : "";
+  resultTypeDropdown.refresh();
   return true;
 }
 resultType.addEventListener("change", beginSearch);
+resultSort.addEventListener("change", beginSearch);
 button("expand-all").addEventListener("click", () => { collapsed.clear(); updateVirtual(); });
 button("collapse-all").addEventListener("click", () => {
   treeRows(hits, new Set()).filter(row => row.hit === null).forEach(row => collapsed.add(row.key));

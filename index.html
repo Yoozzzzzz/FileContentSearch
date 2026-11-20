@@ -38,15 +38,15 @@
     <section class="search-hero" aria-labelledby="search-heading">
       <div class="hero-copy"><span class="eyebrow">本机内容检索</span><h1 id="search-heading">找到你记得的那句话</h1><p>从本机文档里，快速找回原文出现的位置。</p></div>
       <div class="search-bar">
-        <label for="query">搜索文档内容</label>
+        <label for="query">搜索文件名或正文</label>
         <div id="search-input" class="search-input"><span id="query-icon" aria-hidden="true">⌕</span><input id="query" type="search" autocomplete="off" spellcheck="false" placeholder="输入记得的原文，例如：合同签署" maxlength="512" disabled/><kbd>Ctrl K</kbd></div>
         <div class="search-meta">
-          <label class="filter-control" for="result-type"><span>文件类型</span><select id="result-type"><option value="">全部已选类型</option></select></label>
+          <div class="filter-control"><span>文件类型</span><select id="result-type"><option value="">全部已选类型</option></select></div>
           <span class="filter-chip"><span>搜索目录</span><strong>本机固定磁盘</strong></span>
           <span class="filter-chip"><span>匹配方式</span><strong>连续字面</strong></span>
           <div class="example-queries"><span>试试</span><button class="example-query" type="button" data-example="合同签署">合同签署</button><button class="example-query" type="button" data-example="通信协议">通信协议</button><button class="example-query" type="button" data-example="设备管理">设备管理</button><button class="example-query" type="button" data-example="安全须知">安全须知</button></div>
         </div>
-        <p class="hint">连续文字匹配 · 英文不区分大小写 · 仅在本机处理</p>
+        <p class="hint">连续文字匹配 · 文件名和正文 · 英文不区分大小写 · 仅在本机处理</p>
       </div>
     </section>
     <section id="index-details" hidden>
@@ -56,7 +56,7 @@
     <section class="workspace" aria-label="搜索工作区">
       <div class="results-pane">
         <div class="pane-heading"><div><span class="eyebrow">搜索结果</span><h2>匹配文件</h2></div><span id="count" role="status" aria-live="polite">等待搜索</span></div>
-        <div class="result-controls"><span class="results-note">按目录整理</span><div class="result-actions"><button id="expand-all" type="button" title="展开目录树">展开</button><button id="collapse-all" type="button" title="折叠目录树">折叠</button></div></div>
+        <div class="result-controls"><span class="results-note">按目录整理</span><div class="result-actions"><div class="filter-control result-sort-control"><span>排序</span><select id="result-sort"><option value="">默认顺序</option><option value="modified-desc">修改时间（新→旧）</option><option value="modified-asc">修改时间（旧→新）</option></select></div><button id="expand-all" type="button" title="展开目录树">展开</button><button id="collapse-all" type="button" title="折叠目录树">折叠</button></div></div>
         <div id="result-message" class="empty">建立索引后，输入关键词开始搜索。</div>
         <div id="results" role="tree" aria-label="命中文件目录树，上下选择、左右展开折叠" tabindex="0"><div id="result-items" role="none"></div></div>
         <button id="more" type="button" hidden>继续查找 / 加载更多</button>

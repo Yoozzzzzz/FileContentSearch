@@ -16,6 +16,7 @@ use tantivy::{
 };
 
 pub type Result<T> = std::result::Result<T, String>;
+const INDEX_FORMAT_VERSION: u64 = 2;
 fn error(e: impl std::fmt::Display) -> String {
     format!("索引操作失败：{e}")
 }
@@ -32,7 +33,7 @@ pub fn key(path: &str) -> String {
     String::from_utf16_lossy(&units).to_ascii_lowercase()
 }
 
-#[derive(Clone)]
+#[derive(Clone, Copy)]
 struct Fields {
     id: Field,
     path: Field,
@@ -81,6 +82,7 @@ pub struct Store {
     pub reader: IndexReader,
     pub writer: IndexWriter,
     pub last_updated: u64,
+    format_version: u64,
     fields: Fields,
 }
 impl Store {
@@ -101,19 +103,30 @@ impl Store {
             .reload_policy(ReloadPolicy::Manual)
             .try_into()
             .map_err(error)?;
-        let last_updated = index
-            .load_metas()
-            .map_err(error)?
-            .payload
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(0);
+        let payload = index.load_metas().map_err(error)?.payload;
+        let (format_version, last_updated) = match payload {
+            Some(value) => value
+                .split_once(':')
+                .and_then(|(version, timestamp)| {
+                    Some((version.parse().ok()?, timestamp.parse().ok()?))
+                })
+                .unwrap_or((1, value.parse().unwrap_or(0))),
+            None => (INDEX_FORMAT_VERSION, 0),
+        };
         Ok(Self {
             index,
             reader,
             writer,
             fields,
             last_updated,
+            format_version,
         })
+    }
+    pub fn needs_name_index(&self) -> bool {
+        self.format_version < INDEX_FORMAT_VERSION
+    }
+    pub fn mark_name_indexed(&mut self) {
+        self.format_version = INDEX_FORMAT_VERSION;
     }
     pub fn remove(&self, path: &str) {
         self.writer
@@ -122,12 +135,17 @@ impl Store {
     pub fn put(&self, path: &str, size: u64, modified: u64, document: &Document) -> Result<()> {
         let f = &self.fields;
         let mut doc = TantivyDocument::default();
+        let name = Path::new(path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
         doc.add_text(f.id, key(path));
         doc.add_text(f.path, path);
         doc.add_u64(f.size, size);
         doc.add_u64(f.modified, modified);
         doc.add_text(f.text, &document.text);
         doc.add_text(f.grams, document.text.to_ascii_lowercase());
+        doc.add_text(f.grams, name.to_ascii_lowercase());
         doc.add_text(
             f.locations,
             serde_json::to_string(&document.locations).map_err(error)?,
@@ -144,7 +162,7 @@ impl Store {
         let now = crate::filesystem::now();
         let result = (|| {
             let mut commit = self.writer.prepare_commit()?;
-            commit.set_payload(&now.to_string());
+            commit.set_payload(&format!("{}:{now}", self.format_version));
             commit.commit()
         })();
         if let Err(e) = result {
@@ -281,6 +299,9 @@ pub struct Session {
     emitted: Vec<DocAddress>,
     cache: VecDeque<(usize, Arc<CachedDocument>)>,
     cache_bytes: usize,
+    sort: SortOrder,
+    ordered: Option<Vec<DocAddress>>,
+    cursor: usize,
     setup_ms: f64,
     pub touched: Instant,
 }
@@ -289,6 +310,14 @@ struct CachedDocument {
     normalized: String,
     bytes: usize,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortOrder {
+    Index,
+    ModifiedDesc,
+    ModifiedAsc,
+}
+
 impl Session {
     pub fn new(reader: &IndexReader, request: u64, input: &str) -> Result<Self> {
         Self::filtered(reader, request, input, None, Vec::new())
@@ -299,6 +328,23 @@ impl Session {
         input: &str,
         extensions: Option<Vec<String>>,
         ignored_folders: Vec<String>,
+    ) -> Result<Self> {
+        Self::filtered_sorted(
+            reader,
+            request,
+            input,
+            extensions,
+            ignored_folders,
+            SortOrder::Index,
+        )
+    }
+    pub fn filtered_sorted(
+        reader: &IndexReader,
+        request: u64,
+        input: &str,
+        extensions: Option<Vec<String>>,
+        ignored_folders: Vec<String>,
+        sort: SortOrder,
     ) -> Result<Self> {
         if let Some(ref types) = extensions
             && !types.is_empty()
@@ -347,7 +393,7 @@ impl Session {
                 );
             }
         }
-        Ok(Self {
+        let mut session = Self {
             request,
             searcher,
             fields,
@@ -360,13 +406,26 @@ impl Session {
             emitted: Vec::new(),
             cache: VecDeque::new(),
             cache_bytes: 0,
+            sort,
+            ordered: None,
+            cursor: 0,
             setup_ms: started.elapsed().as_secs_f64() * 1000.0,
             touched: Instant::now(),
-        })
+        };
+        if sort != SortOrder::Index {
+            session.ordered = Some(session.collect_sorted()?);
+            session.scorers.clear();
+            session.paths.clear();
+            session.setup_ms = started.elapsed().as_secs_f64() * 1000.0;
+        }
+        Ok(session)
     }
     pub fn page(&mut self, offset: usize, limit: usize) -> Result<Page> {
         if limit == 0 || limit > 50 || offset != self.emitted.len() {
             return Err("无效分页游标或批次大小".into());
+        }
+        if self.sort != SortOrder::Index {
+            return self.sorted_page(offset, limit);
         }
         self.touched = Instant::now();
         let mut read_ms = 0.0;
@@ -406,15 +465,16 @@ impl Session {
             read_ms += reading.elapsed().as_secs_f64() * 1000.0;
             let verifying = Instant::now();
             let normalized = string(&doc, self.fields.text)?.to_ascii_lowercase();
-            let matched = normalized.contains(&self.query);
+            let path = string(&doc, self.fields.path)?.to_owned();
+            let name = Path::new(&path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            let matched =
+                normalized.contains(&self.query) || name.to_ascii_lowercase().contains(&self.query);
             verify_ms += verifying.elapsed().as_secs_f64() * 1000.0;
             if matched {
-                let path = string(&doc, self.fields.path)?.to_owned();
-                let name = Path::new(&path)
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned();
                 hits.push(Hit {
                     id: self.emitted.len(),
                     path,
@@ -445,6 +505,117 @@ impl Session {
                 + self.touched.elapsed().as_secs_f64() * 1000.0,
             read_ms,
             verify_ms,
+        })
+    }
+    // shortcut: sorted queries scan all candidate documents before the first page; use fast-field metadata plus deferred checks if this misses the sorted-query target.
+    fn collect_sorted(&mut self) -> Result<Vec<DocAddress>> {
+        let mut matches = Vec::new();
+        for segment_index in 0..self.scorers.len() {
+            let scorer = &mut self.scorers[segment_index];
+            loop {
+                let doc_id = scorer.doc();
+                if doc_id == TERMINATED {
+                    break;
+                }
+                scorer.advance();
+                let segment = self.searcher.segment_reader(segment_index as u32);
+                if segment.is_deleted(doc_id) {
+                    continue;
+                }
+                let column = &self.paths[segment_index];
+                let mut path = String::new();
+                if let Some(ord) = column.term_ords(doc_id).next() {
+                    column.ord_to_str(ord, &mut path).map_err(error)?;
+                }
+                if self.extensions.as_ref().is_some_and(|types| {
+                    !crate::extract::matches_extensions(Path::new(&path), types)
+                }) || crate::filesystem::ignored_file(Path::new(&path), &self.ignored_folders)
+                {
+                    continue;
+                }
+                let address = DocAddress::new(segment_index as u32, doc_id);
+                let doc: TantivyDocument = self.searcher.doc(address).map_err(error)?;
+                let normalized = string(&doc, self.fields.text)?.to_ascii_lowercase();
+                let name = Path::new(&path)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if normalized.contains(&self.query) || name.contains(&self.query) {
+                    matches.push((
+                        doc.get_first(self.fields.modified)
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(0),
+                        path,
+                        address,
+                    ));
+                }
+            }
+        }
+        matches.sort_by(|a, b| {
+            let time = match self.sort {
+                SortOrder::ModifiedDesc => b.0.cmp(&a.0),
+                SortOrder::ModifiedAsc => a.0.cmp(&b.0),
+                SortOrder::Index => std::cmp::Ordering::Equal,
+            };
+            time.then_with(|| a.1.to_ascii_lowercase().cmp(&b.1.to_ascii_lowercase()))
+        });
+        Ok(matches.into_iter().map(|(_, _, address)| address).collect())
+    }
+    fn sorted_page(&mut self, offset: usize, limit: usize) -> Result<Page> {
+        self.touched = Instant::now();
+        let mut read_ms = 0.0;
+        let mut hits = Vec::new();
+        while self.cursor
+            < self
+                .ordered
+                .as_ref()
+                .expect("sorted session candidates")
+                .len()
+            && hits.len() < limit
+        {
+            let address = self.ordered.as_ref().expect("sorted session candidates")[self.cursor];
+            self.cursor += 1;
+            let reading = Instant::now();
+            let doc: TantivyDocument = self.searcher.doc(address).map_err(error)?;
+            read_ms += reading.elapsed().as_secs_f64() * 1000.0;
+            let normalized = string(&doc, self.fields.text)?.to_ascii_lowercase();
+            let path = string(&doc, self.fields.path)?.to_owned();
+            let name = Path::new(&path)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .into_owned();
+            hits.push(Hit {
+                id: self.emitted.len(),
+                path,
+                name,
+                size: doc
+                    .get_first(self.fields.size)
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0),
+            });
+            self.remember(self.emitted.len(), doc, normalized)?;
+            self.emitted.push(address);
+            if self.touched.elapsed() >= Duration::from_millis(25) {
+                break;
+            }
+        }
+        Ok(Page {
+            request: self.request,
+            offset,
+            hits,
+            found: self.emitted.len(),
+            complete: self.cursor
+                == self
+                    .ordered
+                    .as_ref()
+                    .expect("sorted session candidates")
+                    .len(),
+            engine_ms: std::mem::take(&mut self.setup_ms)
+                + self.touched.elapsed().as_secs_f64() * 1000.0,
+            read_ms,
+            verify_ms: 0.0,
         })
     }
     fn remember(

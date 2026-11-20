@@ -45,10 +45,16 @@ async fn search(
     request: u64,
     query: String,
     extensions: Option<Vec<String>>,
+    sort: Option<String>,
 ) -> Result<index::Page, String> {
     let engine = engine.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        engine.search_filtered(request, &query, extensions)
+        let sort = match sort.as_deref() {
+            Some("modified-asc") => index::SortOrder::ModifiedAsc,
+            Some("modified-desc") => index::SortOrder::ModifiedDesc,
+            _ => index::SortOrder::Index,
+        };
+        engine.search_filtered_sorted(request, &query, extensions, sort)
     })
     .await
     .map_err(|_| "查询任务异常")?

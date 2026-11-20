@@ -232,6 +232,74 @@ fn extraction_locations_and_cross_boundary_highlights() {
 }
 
 #[test]
+fn filename_matches_and_results_can_sort_by_modified_time() {
+    use file_content_search::index::SortOrder;
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path()).unwrap();
+    for (name, modified) in [
+        ("old-report.txt", 1),
+        ("new-report.txt", 3),
+        ("middle-report.txt", 2),
+    ] {
+        let doc = extract_bytes(b"body without query", "txt", Limits::default()).unwrap();
+        store.put(name, 10, modified, &doc).unwrap();
+    }
+    store.commit().unwrap();
+
+    assert_eq!(
+        all(&mut Session::new(&store.reader, 1, "report").unwrap()).len(),
+        3
+    );
+    let mut sorted = Session::filtered_sorted(
+        &store.reader,
+        2,
+        "report",
+        None,
+        Vec::new(),
+        SortOrder::ModifiedDesc,
+    )
+    .unwrap();
+    assert_eq!(
+        all(&mut sorted),
+        ["new-report.txt", "middle-report.txt", "old-report.txt"]
+    );
+    let mut ascending = Session::filtered_sorted(
+        &store.reader,
+        3,
+        "report",
+        None,
+        Vec::new(),
+        SortOrder::ModifiedAsc,
+    )
+    .unwrap();
+    assert_eq!(
+        all(&mut ascending),
+        ["old-report.txt", "middle-report.txt", "new-report.txt"]
+    );
+}
+
+#[test]
+fn legacy_index_payload_is_marked_for_filename_reindex() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path()).unwrap();
+    store.commit().unwrap();
+    drop(store);
+
+    let metadata_path = temp.path().join("meta.json");
+    let mut metadata: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&metadata_path).unwrap()).unwrap();
+    metadata["payload"] = serde_json::Value::String("123".into());
+    std::fs::write(&metadata_path, serde_json::to_vec(&metadata).unwrap()).unwrap();
+
+    let mut legacy = Store::open(temp.path()).unwrap();
+    assert!(legacy.needs_name_index());
+    legacy.mark_name_indexed();
+    legacy.commit().unwrap();
+    drop(legacy);
+    assert!(!Store::open(temp.path()).unwrap().needs_name_index());
+}
+
+#[test]
 fn failed_commit_preserves_previous_snapshot_and_recovers_on_restart() {
     use std::os::windows::fs::OpenOptionsExt;
     let temp = tempfile::tempdir().unwrap();

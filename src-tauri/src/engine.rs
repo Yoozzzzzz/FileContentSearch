@@ -1,7 +1,7 @@
 use crate::{
     extract::{self, ErrorKind},
     filesystem::{self, DataDirectory, Scope},
-    index::{self, FileMeta, Page, Preview, Result, Session, Store},
+    index::{self, FileMeta, Page, Preview, Result, Session, SortOrder, Store},
     worker,
 };
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -225,6 +225,15 @@ impl Engine {
         query: &str,
         extensions: Option<Vec<String>>,
     ) -> Result<Page> {
+        self.search_filtered_sorted(request, query, extensions, SortOrder::Index)
+    }
+    pub fn search_filtered_sorted(
+        &self,
+        request: u64,
+        query: &str,
+        extensions: Option<Vec<String>>,
+        sort: SortOrder,
+    ) -> Result<Page> {
         if let Some(ref types) = extensions {
             extract::validate_extensions(types)?;
         }
@@ -247,12 +256,13 @@ impl Engine {
             .filter(|ext| extensions.as_ref().is_none_or(|types| types.contains(ext)))
             .cloned()
             .collect();
-        let mut session = Session::filtered(
+        let mut session = Session::filtered_sorted(
             reader,
             request,
             query,
             Some(types),
             state.ignored_folders.clone(),
+            sort,
         )?;
         let page = session.page(0, 50)?;
         if self.shared.latest.load(Ordering::Acquire) != request {
@@ -392,6 +402,7 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
     let mut active = None;
     let mut known = HashMap::new();
     let mut paused = false;
+    let mut force_name_index = false;
     let mut last_reconcile = Instant::now();
     let mut first = root.join(".owner").exists();
     loop {
@@ -496,6 +507,7 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                         }
                     };
                     let mut opened = Store::open(&path)?;
+                    force_name_index = opened.needs_name_index();
                     for error in data.cleanup_inactive() {
                         report(&shared, &root, error);
                     }
@@ -694,6 +706,7 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                     }
                     store = Some(replacement);
                     known = new_known;
+                    force_name_index = false;
                     publish(&shared, store.as_ref().unwrap(), true);
                     if let Err(e) = data.remove_generation(&old_path) {
                         report(&shared, &old_path, e);
@@ -707,7 +720,7 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                     outcome.map(|_| false)
                 }
             } else {
-                Scan::new(
+                let complete = Scan::new(
                     &shared,
                     &scope,
                     data,
@@ -715,7 +728,19 @@ fn coordinator(shared: Arc<Shared>, mut scope: Scope, root: PathBuf, commands: R
                     &mut known,
                     true,
                 )
-                .run(&paths, force)
+                .run(&paths, force || force_name_index)?;
+                if complete
+                    && paths == scope.roots
+                    && force_name_index
+                    && scope.roots.iter().all(|root| scope.root_available(root))
+                {
+                    let store = store.as_mut().unwrap();
+                    store.mark_name_indexed();
+                    store.commit()?;
+                    force_name_index = false;
+                    publish(&shared, store, true);
+                }
+                Ok(complete)
             }
         })();
         if paths == scope.roots {
