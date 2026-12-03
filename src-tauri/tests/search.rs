@@ -279,6 +279,92 @@ fn filename_matches_and_results_can_sort_by_modified_time() {
 }
 
 #[test]
+fn filename_keyword_is_highlighted_in_result_rows() {
+    use file_content_search::index::{SortOrder, name_parts};
+
+    let parts = name_parts("DOCX_化学氧气密仪MQTT通信协议.docx", "化学氧气密仪");
+    assert_eq!(
+        parts.iter().map(|p| p.text.as_str()).collect::<String>(),
+        "DOCX_化学氧气密仪MQTT通信协议.docx"
+    );
+    assert_eq!(
+        parts
+            .iter()
+            .filter(|p| p.matched)
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["化学氧气密仪"]
+    );
+    let ascii = name_parts("CONTRACT-Report.TXT", "report");
+    assert_eq!(
+        ascii
+            .iter()
+            .filter(|p| p.matched)
+            .map(|p| p.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Report"]
+    );
+    assert_eq!(
+        name_parts("AAAA.txt", "AA")
+            .iter()
+            .filter(|p| p.matched)
+            .count(),
+        2
+    );
+    assert_eq!(
+        name_parts("😀合同😀.txt", "😀")
+            .iter()
+            .filter(|p| p.matched)
+            .count(),
+        2
+    );
+    let none = name_parts("note.txt", "合同");
+    assert_eq!(none.len(), 1);
+    assert!(!none[0].matched);
+
+    let temp = tempfile::tempdir().unwrap();
+    let mut store = Store::open(temp.path()).unwrap();
+    insert(&store, r"C:\docs\化学氧气密仪MQTT.docx", "正文没有这个词");
+    insert(&store, r"C:\docs\other.txt", "正文里有化学氧气密仪");
+    store.commit().unwrap();
+
+    let mut session = Session::new(&store.reader, 1, "化学氧气密仪").unwrap();
+    let page = session.page(0, 7).unwrap();
+    assert_eq!(page.hits.len(), 2);
+    for hit in &page.hits {
+        assert_eq!(
+            hit.name_parts
+                .iter()
+                .map(|p| p.text.as_str())
+                .collect::<String>(),
+            hit.name
+        );
+    }
+    assert!(
+        page.hits
+            .iter()
+            .any(|h| h.name_parts.iter().any(|p| p.matched))
+    );
+
+    let mut sorted = Session::filtered_sorted(
+        &store.reader,
+        2,
+        "化学氧气密仪",
+        None,
+        Vec::new(),
+        SortOrder::ModifiedDesc,
+    )
+    .unwrap();
+    let sorted_page = sorted.page(0, 7).unwrap();
+    assert!(
+        sorted_page
+            .hits
+            .iter()
+            .any(|h| h.name_parts.iter().any(|p| p.matched))
+    );
+}
+
+#[test]
 fn legacy_index_payload_is_marked_for_filename_reindex() {
     let temp = tempfile::tempdir().unwrap();
     let mut store = Store::open(temp.path()).unwrap();

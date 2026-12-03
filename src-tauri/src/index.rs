@@ -255,6 +255,7 @@ pub struct Hit {
     pub id: usize,
     pub path: String,
     pub name: String,
+    pub name_parts: Vec<Part>,
     pub size: u64,
 }
 #[derive(Serialize)]
@@ -272,6 +273,40 @@ pub struct Page {
 pub struct Part {
     pub text: String,
     pub matched: bool,
+}
+pub fn name_parts(name: &str, query: &str) -> Vec<Part> {
+    let needle = query.to_ascii_lowercase();
+    let normalized = name.to_ascii_lowercase();
+    let mut parts = Vec::new();
+    if !needle.is_empty() {
+        let mut position = 0;
+        for (relative, _) in normalized.match_indices(&needle) {
+            if relative > position {
+                parts.push(Part {
+                    text: name[position..relative].into(),
+                    matched: false,
+                });
+            }
+            parts.push(Part {
+                text: name[relative..relative + needle.len()].into(),
+                matched: true,
+            });
+            position = relative + needle.len();
+        }
+        if position < name.len() {
+            parts.push(Part {
+                text: name[position..].into(),
+                matched: false,
+            });
+        }
+    }
+    if parts.is_empty() {
+        parts.push(Part {
+            text: name.to_owned(),
+            matched: false,
+        });
+    }
+    parts
 }
 #[derive(Serialize, Clone, Debug)]
 pub struct Snippet {
@@ -475,10 +510,12 @@ impl Session {
                 normalized.contains(&self.query) || name.to_ascii_lowercase().contains(&self.query);
             verify_ms += verifying.elapsed().as_secs_f64() * 1000.0;
             if matched {
+                let parts = name_parts(&name, &self.query);
                 hits.push(Hit {
                     id: self.emitted.len(),
                     path,
                     name,
+                    name_parts: parts,
                     size: doc
                         .get_first(self.fields.size)
                         .and_then(|v| v.as_u64())
@@ -586,10 +623,12 @@ impl Session {
                 .unwrap_or_default()
                 .to_string_lossy()
                 .into_owned();
+            let parts = name_parts(&name, &self.query);
             hits.push(Hit {
                 id: self.emitted.len(),
                 path,
                 name,
+                name_parts: parts,
                 size: doc
                     .get_first(self.fields.size)
                     .and_then(|v| v.as_u64())

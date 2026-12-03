@@ -3,7 +3,7 @@ import { Virtualizer, observeElementRect, observeElementOffset, elementScroll, d
 import "./style.css";
 import { treeRows, type TreeRow } from "./tree";
 
-type Hit = { id: number; path: string; name: string; size: number };
+type Hit = { id: number; path: string; name: string; name_parts: Part[]; size: number };
 type Page = { request: number; offset: number; hits: Hit[]; found: number; complete: boolean; engine_ms: number; read_ms: number; verify_ms: number };
 type Part = { text: string; matched: boolean };
 type Snippet = { location: number; kind: "line" | "paragraph" | "page"; parts: Part[] };
@@ -247,7 +247,7 @@ function render() {
     node.style.transform = "translateY(" + row.start + "px)";
     const title = document.createElement("div"); title.className = "result-title";
     const type = document.createElement("span"); type.className = "type"; type.textContent = hit.name.split(".").at(-1)?.toUpperCase() ?? "TXT";
-    const name = document.createElement("span"); name.textContent = hit.name; title.append(type, name);
+    const name = document.createElement("span"); textParts(name, hit.name_parts); title.append(type, name);
     const path = document.createElement("p"); path.className = "result-path"; path.textContent = hit.path; path.title = hit.path;
     const summary = document.createElement("div"); summary.className = "result-summary";
     const snippet = summaries.get(hit.id)?.[0];
@@ -312,7 +312,7 @@ async function select(index: number) {
   const hit = hits[index]; if (!hit) return;
   selected = index; render();
   el("preview").hidden = false; el("preview-empty").hidden = true;
-  el("file-name").textContent = hit.name; el("file-path").textContent = hit.path;
+  textParts(el("file-name"), hit.name_parts); el("file-path").textContent = hit.path;
   el("snippets").textContent = "正在读取命中片段…";
   const current = request;
   try {
